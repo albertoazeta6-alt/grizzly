@@ -4532,11 +4532,25 @@ function App() {
   // L'elenco delle righe non cambia fra le due forme — cambia solo quanto
   // pesa ognuna — ed e' questo che permette di usare la forma leggera per
   // sapere CHI c'e' senza perdere nessuno.
-  const percorsoContatti = (leggero) => {
+  // IL PERIMETRO E' SCRITTO UNA VOLTA SOLA (30/11): lo usano la forma
+  // piena, quella leggera e l'impronta. Tre copie dello stesso filtro prima o
+  // poi dicono tre cose diverse, e l'impronta guarderebbe righe che il giro
+  // non legge.
+  const perimetroContatti = () => {
     const ts = (runStart && !contattiTutteRunRef.current) ? `&creato_il=gte.${encodeURIComponent(runStart)}` : "";
-    const campi = leggero ? "id,stato" : CONTATTI_SELECT;
-    return `contacts?select=${campi}&stato=in.(${CONTATTI_STATI})${ts}&order=creato_il.desc,id.desc`;
+    return `stato=in.(${CONTATTI_STATI})${ts}`;
   };
+  const percorsoContatti = (leggero) => {
+    const campi = leggero ? "id,stato" : CONTATTI_SELECT;
+    return `contacts?select=${campi}&${perimetroContatti()}&order=creato_il.desc,id.desc`;
+  };
+  // Stesso perimetro di `percorsoContatti`: l'impronta deve guardare
+  // ESATTAMENTE le righe che il giro legge.
+  const percorsoImpronta = () =>
+    `contacts?select=aggiornato_il&${perimetroContatti()}&order=aggiornato_il.desc.nullslast&limit=1`;
+  // Si azzera quando qualcuno rilegge tutto a mano (fetchContattiRun): dopo,
+  // il primo giro silenzioso rifa' il controllo pieno.
+  const improntaContattiRef = React.useRef(null);
 
   // CHIEDERE «E' CAMBIATO QUALCOSA?» NON DEVE COSTARE QUANTO RISCARICARE TUTTO
   //
@@ -4988,6 +5002,31 @@ function App() {
       if (!sbUrl || !sbKey) return;
       const h = {apikey:sbKey, Authorization:`Bearer ${sbBearer()}`};
 
+      // 0 · PRIMA UN NUMERO, POI SE SERVE LA TABELLA — 30/11/2026.
+      // Il 27/11, durante la ricerca email su 131 contatti, la pagina ha letto
+      // 74,5 MB in 62 minuti, 73 da `contacts`: questo giro ogni 10 secondi
+      // scaricava `id,stato` di TUTTI i contatti (~200 kB, sei pagine), anche
+      // quando non era cambiato niente. La domanda «e' cambiato qualcosa?» si
+      // fa con una riga sola: quante righe ci sono e quando e' stata toccata
+      // l'ultima. Il trigger `trg_contacts_updated` rinnova `aggiornato_il` a
+      // OGNI update, gli insert lo hanno di default, una cancellazione o
+      // un'uscita dal perimetro cambiano il conteggio. Se l'impronta e' la
+      // stessa del giro prima, non c'e' niente da rileggere.
+      // Se la domanda fallisce non si conclude niente: si fa il giro pieno.
+      let impronta = null;
+      try {
+        const ri = await fetch(`${sbUrl}/rest/v1/${percorsoImpronta()}`,
+          {headers: {...h, Prefer: "count=exact", Range: "0-0"}});
+        if (ri.ok) {
+          const tot = (ri.headers.get("content-range") || "").split("/")[1] ?? "?";
+          const ultima = ((await ri.json()) || [])[0]?.aggiornato_il ?? "";
+          // Il perimetro fa parte dell'impronta: se cambia il filtro (run,
+          // «tutte»), e' un'altra domanda anche se i numeri coincidono.
+          impronta = `${percorsoImpronta()}|${tot}|${ultima}`;
+        }
+      } catch(e) { impronta = null; }
+      if (impronta !== null && impronta === improntaContattiRef.current) return;
+
       // 1 · chi c'e' e in che stato — completo, due colonne.
       const leggere = await sbTutte(sbUrl, h, percorsoContatti(true));
       // Si esce qui come faceva la versione precedente, che aveva un
@@ -5035,6 +5074,9 @@ function App() {
         });
       }
       autoCompletaLemlist(perDecidere);
+      // L'impronta si ricorda SOLO a giro riuscito: se qualcosa sopra si
+      // rompe, al prossimo giro si rilegge.
+      improntaContattiRef.current = impronta;
     } catch(e){}
   };
 
@@ -5050,6 +5092,7 @@ function App() {
       const h = {apikey:sbKey, Authorization:`Bearer ${sbBearer()}`};
       const rows = await completaAnagrafica(await sbTutte(sbUrl, h, percorsoContatti()), sbUrl, h);
       contattiRowsRef.current = rows;   // v5.22 — subito, non al giro di React
+      improntaContattiRef.current = null;
       setContattiRun(p=>({...p, loading:false, rows}));
       autoCompletaLemlist(rows);
       return rows;
@@ -6976,7 +7019,10 @@ function App() {
           // cercare il difetto dalla parte sbagliata per venti minuti.
           if (u.gia_presenti) {
             pushLog("info", `⬡ ${u.gia_presenti} email gia' presenti su un altro contatto della stessa azienda — righe doppie, non errori`);
-            pushLog("info", "⬡ Sono persone entrate due volte: vanno unite, e nel frattempo non vengono ricercate di nuovo");
+            // 30/11: dal #178 (26/11) questi contatti escono dalla coda in
+            // «email non trovata». La frase di prima diceva «vanno unite», un
+            // lavoro che nessuno doveva fare.
+            pushLog("info", "⬡ Messi in «email non trovata»: escono dalla coda e non si ricercano piu'. Se vuoi ritentare, rimettili in coda a mano");
           }
           fetchContattiRun();
           // E' il caso che ha fatto nascere questo automatismo: dopo una
@@ -7352,7 +7398,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.15</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.16</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
