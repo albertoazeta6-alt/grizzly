@@ -1029,9 +1029,33 @@ const pulisciProfilo = url => {
 // non blocchi tutto per sempre: un timer non e' un verdetto.
 const FINESTRA_SYNC_DA_CODE = 10 * 60 * 1000;
 const FASI_DELLA_PIPELINE = ["import","classifica","company","hubspot"];
-const pipelineOccupata = (fasi, syncDaCodeDal, ora) =>
+// 3/12 pomeriggio: anche un lavoro lanciato a mano sull'agente (✍ Icebreaker)
+// occupa la pipeline. L'agente fa un lavoro alla volta: un auto-avvio sopra
+// riceverebbe «gia' in corso», o peggio partirebbe appena quello finisce.
+const pipelineOccupata = (fasi, syncDaCodeDal, ora, lavoroAMano = false) =>
   (fasi || []).some(f => FASI_DELLA_PIPELINE.includes(f.id) && f.stato === "in_corso")
-  || (!!syncDaCodeDal && ora - syncDaCodeDal < FINESTRA_SYNC_DA_CODE);
+  || (!!syncDaCodeDal && ora - syncDaCodeDal < FINESTRA_SYNC_DA_CODE)
+  || !!lavoroAMano;
+
+// LA RIGA «ADESSO» — 3/12/2026. Alberto: «dobbiamo capire come chiarire a
+// colpo d'occhio all'utente cosa sta accadendo». Quel pomeriggio il
+// classificatore riclassificava 8 aziende scelte da lui e la scheda diceva
+// COMPLETATO: l'unica traccia era una riga nel log. Una frase sola, in cima,
+// che dice chi sta lavorando, su cosa e a che punto — o che non lavora nessuno.
+// Tre esiti, non due: «fermo» e' una risposta, e in pausa lo si dice.
+const ETICHETTE_FASI = {import:"Import", classifica:"Classificatore", company:"Phantom (pagine LinkedIn)", hubspot:"Aggiornamento HubSpot"};
+const fraseAdesso = ({fasi, icebreaker, inPausa}) => {
+  if (icebreaker) {
+    const pos = icebreaker.totale ? ` ${icebreaker.fatti||0}/${icebreaker.totale}` : "";
+    return {lavora:true, testo:`✍ Icebreaker al lavoro su aziende scelte da te:${pos}${icebreaker.corrente ? ` · ${icebreaker.corrente}` : ""}`};
+  }
+  const attive = (fasi || []).filter(f => FASI_DELLA_PIPELINE.includes(f.id) && f.stato === "in_corso");
+  if (attive.length) {
+    return {lavora:true, testo: attive.map(f => `${ETICHETTE_FASI[f.id] || f.id}${f.dettaglio ? `: ${f.dettaglio}` : " al lavoro"}`).join("  ·  ")};
+  }
+  if (inPausa) return {lavora:false, testo:"⏸ In pausa: niente parte da solo finché non premi Riprendi"};
+  return {lavora:false, testo:"Fermo: niente in corso"};
+};
 
 const ricercaSito = (az) => {
   const pezzi = [az?.nome, az?.citta, az?.partita_iva]
@@ -1966,6 +1990,8 @@ function App() {
   const fetchSheetStatusRef = React.useRef(null);
   const pendingPhantomHubspotRef = React.useRef([]); // IDs aziende Code-path in attesa di sync HubSpot dopo Phantom
   const syncDaCodeDalRef = React.useRef(0); // quando e' partito il sync HubSpot da Code: vedi pipelineOccupata
+  const lavoroAManoRef = React.useRef(false); // ✍ Icebreaker in corso: occupa la pipeline
+  const riclassificaSceltaRef = React.useRef(0); // quante aziende sta riclassificando 🏷 Classifica (0 = giro normale)
   const lemlistHadContactsRef   = React.useRef(false); // evita auto-complete prima che l'extension carichi i contatti
   const lemlistAutoFiredRef     = React.useRef(false); // guard anti-doppio-lancio avviaLemlist automatico
   // v5.21 — vero finche' l'agente sta cercando le email. L'auto-invio non puo'
@@ -2547,7 +2573,7 @@ function App() {
       }
 
       // Determina se pipeline è attualmente in corso
-      const pipelineInCorso = pipelineOccupata(fasiRef.current, syncDaCodeDalRef.current, Date.now());
+      const pipelineInCorso = pipelineOccupata(fasiRef.current, syncDaCodeDalRef.current, Date.now(), lavoroAManoRef.current);
       setPipelineCorso(pipelineInCorso);
 
       // ── Auto-trigger di fetchCounters ────────────────────────────────────────
@@ -3746,9 +3772,18 @@ function App() {
             // Unico trigger di completamento: segnale esplicito dell'agente dopo ENTRAMBI i loop
             if (sj?.ultimo_run?.fase === "completato") {
               clearInterval(poll);
-              setFaseS("classifica","completato",{completato:new Date().toISOString(),dettaglio:"Tutte le aziende classificate"});
-              sbWritePipelineState("classifica","completato","Tutte le aziende classificate");
-              pushLog("ok","✓ Classificazione completata");
+              // L'esito, non solo «finito»: quante lette e quante col sito
+              // muto (3/12/2026: riclassificate a mano, 8 rimaste col sito muto).
+              const ur = sj.ultimo_run;
+              const ill = ur.siti_illeggibili || 0;
+              const scelte = riclassificaSceltaRef.current;
+              riclassificaSceltaRef.current = 0;
+              const esito = scelte
+                ? `riclassificate ${ur.totale ?? scelte}${ill ? `, ${ill} col sito illeggibile` : ", tutte lette"}`
+                : (ill ? `Tutte le aziende classificate (${ill} col sito illeggibile)` : "Tutte le aziende classificate");
+              setFaseS("classifica","completato",{completato:new Date().toISOString(),dettaglio:esito});
+              sbWritePipelineState("classifica","completato",esito);
+              pushLog("ok",`✓ Classificazione completata — ${esito}`);
               return;
             }
             // Stop manuale: agente segnala fase=interrotto
@@ -3803,6 +3838,9 @@ function App() {
             const progress  = isVerifica ? `${ver}/${cl}` : `${cl}/${tot}`;
             const nLabel    = (!isVerifica && n > 0) ? ` · DB: ${n} da classificare` : "";
             pushLog(er > 0 ? "warn" : "info", `⟳ ${faseLabel}: ${progress}${cur}${lastErr}${nLabel}`);
+            // La scheda e la riga «Adesso» dicono a che punto e', non solo «in esecuzione».
+            const scelte = riclassificaSceltaRef.current;
+            setFaseS("classifica","in_corso",{dettaglio:`${scelte ? `${scelte} scelte da te · ` : ""}${isVerifica ? "verifica " : ""}${progress}${cur}`});
           } else {
             // Agente non raggiungibile — n=0 ma non possiamo confermare la fine del loop verifica
             if (n === 0) {
@@ -6070,6 +6108,7 @@ function App() {
     }
 
     icebreakerStopRef.current = false;
+    lavoroAManoRef.current = true;   // occupa la pipeline finche' il giro non chiude
     setIcebreakerRun({fatti:0, totale:ids.length});
     pushLog("info", `✍ Rigenerazione icebreaker avviata su ${ids.length} aziende (agente, stessi passi del classificatore)`);
     setImportSelected(new Set());
@@ -6087,10 +6126,11 @@ function App() {
       const run = sj?.ultimo_run;
       if (!run?.solo_icebreaker || run.avviato_il === primaAvviato) continue;  // non ancora il nostro
       ultimo = run;
-      setIcebreakerRun({fatti: run.lavorate ?? 0, totale: run.totale ?? ids.length});
+      setIcebreakerRun({fatti: run.lavorate ?? 0, totale: run.totale ?? ids.length, corrente: run.nome_corrente || ""});
       if (!sj.in_corso) break;   // chiuso, interrotto, o agente riavviato: lo dice il riassunto
     }
     setIcebreakerRun(null);
+    lavoroAManoRef.current = false;
     const rias = riassuntoIcebreaker(ultimo);
     if (rias) pushLog(rias.livello, rias.testo);
     else pushLog("warn", "⚠ ✍ Icebreaker: l'agente non ha mai mostrato il giro — controlla /classifica/stato");
@@ -6139,6 +6179,13 @@ function App() {
         showToast("✕ Risposta inattesa dall'agente"); return;
       }
       pushLog("ok", `▶ Riclassificazione avviata su ${ids.length} aziend${ids.length===1?"a":"e"} selezionat${ids.length===1?"a":"e"}`);
+      // 3/12/2026: prima la scheda restava «COMPLETATO» mentre l'agente
+      // lavorava, e la pipeline risultava libera. Ora passa dalla scheda come
+      // il giro automatico: «in corso», l'avanzamento, l'esito alla fine.
+      riclassificaSceltaRef.current = ids.length;
+      const det0 = `riclassifica ${ids.length} aziend${ids.length===1?"a scelta":"e scelte"} da te`;
+      setFaseS("classifica","in_corso",{iniziato:new Date().toISOString(), dettaglio:det0});
+      sbWritePipelineState("classifica","in_corso",det0);
       showToast(`✓ Classificatore avviato su ${ids.length} aziend${ids.length===1?"a":"e"}`);
       setImportSelected(new Set());
     } catch(e) { showToast("✕ Errore avvio classificatore: " + e.message); }
@@ -7638,7 +7685,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.21</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.22</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -8009,6 +8056,20 @@ function App() {
               <div style={{display:"flex",flexDirection:"column",gap:16,height:"calc(100vh - 78px)",overflow:"hidden",position:"relative"}}>
               <div style={{display:"flex",gap:0,alignItems:"flex-start",position:"relative",flexShrink:0}}>
                 <div style={{flex:1,minWidth:0,display:"flex",flexDirection:"column",position:"relative",paddingRight:logWidth+16,maxHeight:"calc(100vh - 300px)",overflowY:"auto"}}>
+                {/* ── ADESSO (3/12/2026): chi lavora, su cosa, a che punto ── */}
+                {(()=>{
+                  const a = fraseAdesso({fasi, icebreaker:icebreakerRun, inPausa:pausaTutto});
+                  return (
+                    <div title="Cosa sta facendo Grizzly in questo momento. Il dettaglio di ogni passo sta nel log a destra."
+                      style={{display:"flex",alignItems:"center",gap:8,marginBottom:8,padding:"6px 12px",borderRadius:6,fontSize:12,
+                        border:`1px solid ${a.lavora?"rgba(59,130,246,0.45)":C.border}`,
+                        background:a.lavora?"rgba(59,130,246,0.10)":"transparent",color:a.lavora?"#bfdbfe":C.muted}}>
+                      <span style={{fontSize:9,fontWeight:700,letterSpacing:".06em",textTransform:"uppercase",opacity:.8}}>Adesso</span>
+                      {a.lavora&&<span style={{width:7,height:7,borderRadius:"50%",background:"#60a5fa",boxShadow:"0 0 6px #60a5fa",flexShrink:0}}/>}
+                      <span style={{whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{a.testo}</span>
+                    </div>
+                  );
+                })()}
                 {/* ── TOP AREA: Run corrente | Da gestire ── */}
                 <div style={{display:"grid",gridTemplateColumns:topAperto?"1fr 1px 1fr":"1fr",background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,overflow:"hidden",marginBottom:16,flexShrink:0}}>
                   {/* Pannello sinistro — Run corrente */}
