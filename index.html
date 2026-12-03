@@ -1013,6 +1013,23 @@ const pulisciProfilo = url => {
   return /^https?:\/\//i.test(u) ? u.replace(/^http:/i, "https:") : "https://" + u;
 };
 
+// LA PIPELINE E' OCCUPATA? — 3/12/2026.
+// Alle 11:28:47 del 3/12, finito Phantom su MAC PORT, nello stesso secondo
+// sono partiti il sync HubSpot «da Code» (post-Phantom) e l'auto-avvio del
+// classificatore. Il sync da Code chiama Make direttamente e la fase «hubspot»
+// risulta in corso solo quando Make scrive pipeline_state, qualche secondo
+// dopo: in quella finestra il controllo diceva «libera». Innocuo quel giorno
+// (aziende diverse), ma le fasi devono andare una alla volta.
+// Ora il lancio del sync da Code lascia un timbro, e la pipeline resta
+// occupata finche' Make non dichiara la fase hubspot completata dopo quel
+// lancio. Il tetto di 10 minuti c'e' solo perche' un Make che non risponde
+// non blocchi tutto per sempre: un timer non e' un verdetto.
+const FINESTRA_SYNC_DA_CODE = 10 * 60 * 1000;
+const FASI_DELLA_PIPELINE = ["import","classifica","company","hubspot"];
+const pipelineOccupata = (fasi, syncDaCodeDal, ora) =>
+  (fasi || []).some(f => FASI_DELLA_PIPELINE.includes(f.id) && f.stato === "in_corso")
+  || (!!syncDaCodeDal && ora - syncDaCodeDal < FINESTRA_SYNC_DA_CODE);
+
 const ricercaSito = (az) => {
   const pezzi = [az?.nome, az?.citta, az?.partita_iva]
     .map(x => String(x ?? "").trim()).filter(Boolean);
@@ -1938,6 +1955,7 @@ function App() {
   const fetchCountersRef    = React.useRef(null);
   const fetchSheetStatusRef = React.useRef(null);
   const pendingPhantomHubspotRef = React.useRef([]); // IDs aziende Code-path in attesa di sync HubSpot dopo Phantom
+  const syncDaCodeDalRef = React.useRef(0); // quando e' partito il sync HubSpot da Code: vedi pipelineOccupata
   const lemlistHadContactsRef   = React.useRef(false); // evita auto-complete prima che l'extension carichi i contatti
   const lemlistAutoFiredRef     = React.useRef(false); // guard anti-doppio-lancio avviaLemlist automatico
   // v5.21 — vero finche' l'agente sta cercando le email. L'auto-invio non puo'
@@ -2519,9 +2537,7 @@ function App() {
       }
 
       // Determina se pipeline è attualmente in corso
-      const pipelineInCorso = fasiRef.current.some(f =>
-        ['import','classifica','company','hubspot'].includes(f.id) && f.stato === 'in_corso'
-      );
+      const pipelineInCorso = pipelineOccupata(fasiRef.current, syncDaCodeDalRef.current, Date.now());
       setPipelineCorso(pipelineInCorso);
 
       // ── Auto-trigger di fetchCounters ────────────────────────────────────────
@@ -2688,6 +2704,7 @@ function App() {
                 headers:{apikey:key, Authorization:`Bearer ${sbBearer()}`, 'Content-Type':'application/json', Prefer:'return=minimal'},
                 body: JSON.stringify({stato:'linkedin_upd'})
               }).catch(()=>{});
+              syncDaCodeDalRef.current = Date.now();   // pipeline occupata finche' Make non chiude
               callMake(MAKE.hubspot, {secret:MAKE_SECRET, runId:runId||"", runStart:runStart||"", companyIds:conUrl, source:"linkedin_upd"}, "Aggiornamento HubSpot — Aziende classificate da Code")
                 .catch(()=>{});
             }
@@ -2830,6 +2847,13 @@ function App() {
             // Log transizioni di stato
             const FASE_LABELS = {import:"Import & Normalizzazione", classifica:"Classificazione Settori e creazione Icebreaker", company:"Cerca Company Page", hubspot:"Aggiornamento HubSpot", lemlist:"Carica Contatti", url_check:"Risolvi URL ambigui"};
             const currentFasi = fasiRef.current;
+            // Make ha chiuso la fase hubspot DOPO il lancio da Code: la pipeline
+            // torna libera (pipelineOccupata). Si guarda la riga, non la
+            // transizione: un sync breve puo' passare da «completato» a
+            // «completato» fra due letture, senza che si veda mai «in corso».
+            if (syncDaCodeDalRef.current && validRows.some(ps =>
+                  ps.fase === "hubspot" && ps.stato === "completato"
+                  && Date.parse(ps.aggiornato_il) >= syncDaCodeDalRef.current)) syncDaCodeDalRef.current = 0;
             if (!primaLettura) validRows.forEach(ps => {
               const f = currentFasi.find(f => f.id === ps.fase);
               if (!f || ps.stato === f.stato) return;
@@ -7604,7 +7628,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.19</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.20</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
