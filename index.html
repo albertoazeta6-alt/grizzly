@@ -886,6 +886,58 @@ const BTN = {
 // ditte omonime. Il comune restringe, la partita IVA e' univoca e porta dritti
 // alle schede camerali, dove spesso il sito e' scritto. I pezzi mancanti si
 // saltano: meglio una ricerca con due pezzi che una con «undefined» dentro.
+// I TRE GRUPPI DI STATI in Ricerca Aziende — 3/12/2026, chiesto da Alberto.
+// La fila dei chip metteva sullo stesso piano stati diversissimi, e la domanda
+// che faceva era «questo aspetta me, o no?». Su dodici stati solo TRE aspettano
+// una persona, e sono esattamente le tre code del tab Code: Siti Mancanti,
+// URL Ambigui, Classificazioni (la parte «da decidere», cioe' attesa_revisione).
+// Gli altri o vanno avanti da soli, o sono finiti.
+// Uno stato che non sta in nessun gruppo finisce fra le «Finite»: un chip non
+// deve sparire perche' qualcuno ha aggiunto uno stato e dimenticato questo
+// elenco (uno stato nuovo va creato in CINQUE posti, e qui sarebbe il sesto).
+const GRUPPI_STATI = [
+  {id:"te",       titolo:"Aspettano te",
+   spiega:"Ferme finché una persona non decide. Sono le code del tab Code.",
+   stati:["attesa_revisione","sito_mancante","url_ambigua"]},
+  {id:"macchina", titolo:"Aspettano la macchina",
+   spiega:"Vanno avanti da sole: classificatore, Phantom, sincronizzazione HubSpot, Scraper.",
+   stati:["nuovo","classificata","linkedin_upd","linkedin_ok"]},
+  {id:"finite",   titolo:"Finite",
+   spiega:"Lavorate: con un esito o in un vicolo cieco. Non c'è niente da fare.",
+   stati:["contatti_trovati","nessuno_trovato","linkedin_ko","dati_insufficienti","ricerca_esaurita","hubspot_errore"]},
+];
+const gruppoDiStato = (k) =>
+  (GRUPPI_STATI.find(g => g.stati.includes(k)) || GRUPPI_STATI[GRUPPI_STATI.length - 1]).id;
+
+// CLASSIFICAZIONI IN DUE — 3/12/2026, deciso da Alberto.
+// Misurato il 3/12: in coda 166, ma solo le 40 in `attesa_revisione` sono
+// FERME ad aspettare una decisione. Le altre 126 erano tutte «Altro», gia'
+// andate avanti (50 ricerca_esaurita, 31 linkedin_ok, 28 contatti_trovati…),
+// e gia' confrontate con HubSpot il 25/11, che per loro dice «Altro» o niente.
+// Il 25/11 Alberto: «quando e' Altro, resta ferma», ripassarle piu' avanti.
+// Quindi: «Da decidere» blocca la pipeline e conta nei badge; «Altro da
+// ripassare» e' un magazzino, si apre quando si decide di fare il giro.
+// NB il settore conta per le campagne (campo `industry` di HubSpot): non e'
+// vero che «non instrada niente» — l'ho detto io e il registro mi smentiva.
+const daDecidere = r => r.stato === "attesa_revisione";
+// In cima quelle con persone: un settore vero le puo' mandare in campagna.
+// In fondo i vicoli ciechi, dove anche un settore giusto non porta nessuno.
+const ORDINE_RIPASSO = ["contatti_trovati","linkedin_ok","linkedin_upd","classificata",
+  "hubspot_sync","nessuno_trovato","dati_insufficienti","sito_mancante","ricerca_esaurita"];
+const ordinaRipasso = righe => {
+  const pos = st => { const i = ORDINE_RIPASSO.indexOf(st); return i < 0 ? ORDINE_RIPASSO.length : i; };
+  return righe.map((r, i) => [r, i]).sort((a, b) => pos(a[0].stato) - pos(b[0].stato) || a[1] - b[1]).map(x => x[0]);
+};
+// Rivedere il settore NON deve spostare un'azienda nella pipeline, se e' gia'
+// andata avanti. Fino a v6.16 «✓ Salva» scriveva SEMPRE `stato:'classificata'`
+// e «✕ Scarta» SEMPRE `dati_insufficienti`: su una delle 28 in contatti_trovati
+// avrebbe fatto ripartire il Phantom, o chiuso un'azienda con persone inviate.
+// Non e' mai successo solo perche' nessuno ha ancora fatto il giro delle «Altro».
+// Lo stato cambia solo per chi era fermo ad aspettare la revisione.
+const STATI_CHE_LA_REVISIONE_SBLOCCA = ["attesa_revisione","nuovo"];
+const statoDopoRevisione = (riga, nuovo) =>
+  STATI_CHE_LA_REVISIONE_SBLOCCA.includes(riga && riga.stato) ? {stato: nuovo} : {};
+
 const ricercaSito = (az) => {
   const pezzi = [az?.nome, az?.citta, az?.partita_iva]
     .map(x => String(x ?? "").trim()).filter(Boolean);
@@ -1317,6 +1369,7 @@ function App() {
   // ── Classificazione review ────────────────────────────────────────────────
   const [classifReview,    setClassifReview]    = useState({rows:[], loading:false, loaded:false});
   const [classifEdit,      setClassifEdit]      = useState({}); // {id:{settore,icebreaker}}
+  const [classifVista,     setClassifVista]     = useState('decidere'); // decidere|ripassare (3/12/2026)
   const [classifFilter,    setClassifFilter]    = useState('tutti'); // errore|bassa|media|altro|tutti (solo manuale)
   const [classifFilterAll, setClassifFilterAll] = useState('classificazioni'); // classificazioni|approvati
   // Tab Classificatore: ordinamento colonne + filtri (confidenza, settore, semaforo)
@@ -1355,6 +1408,8 @@ function App() {
     r.settore_confidenza === 'bassa' || r.settore_confidenza === 'media' ||
     r.semaforo_verifica === '✗' || r.semaforo_verifica === '⚠' ||
     r.settore === 'Altro';
+  // Il resto della coda: da rivedere, ma l'azienda non e' ferma (3/12/2026).
+  const altroDaRipassare = r => !daDecidere(r) && daRivedere(r);
 
   // Le migrate del 24 settembre — settore presente, nessuno l'ha mai giudicato —
   // non sono una coda di revisione ma un arretrato: si contano a parte
@@ -1449,7 +1504,7 @@ function App() {
   const [importSearch, setImportSearch] = useState(""); // ricerca libera in Ricerca Aziende
   // Due cose distinte, prima governate da un unico pulsante:
   //   importTutteRun → l'ambito: tutto il database invece della sola run corrente
-  //   importInCoda   → il filtro: solo le aziende che aspettano un intervento
+  //   importInCoda   → il filtro «In attesa» (tolto il 3/12/2026, vedi GRUPPI_STATI)
   // Tenerle insieme rendeva invisibile qualunque azienda fuori dai criteri di
   // eInCoda: per esempio le `linkedin_upd`, che non sono in coda ma vanno
   // comunque selezionate per mandarle a HubSpot.
@@ -1474,18 +1529,18 @@ function App() {
   // fra una sessione e l'altra. E' una lente che si accende quando serve, non
   // uno stato della schermata.
   const [importDominiDiscordi, setImportDominiDiscordi] = useState(false);
-  const [importInCoda, setImportInCoda] = useState(() => {
-    try { return localStorage.getItem("grizzly_filtro_in_coda") === "1"; } catch { return false; }
-  });
+  // Il gruppo «Finite» parte chiuso: sono la maggioranza delle righe e non
+  // chiedono niente. Si apre da solo se uno dei suoi stati e' acceso.
+  const [finiteAperte, setFiniteAperte] = useState(false);
   const [importTutteRun, setImportTutteRun] = useState(() => {
     try { return localStorage.getItem("grizzly_filtro_tutte_run") === "1"; } catch { return false; }
   });
   useEffect(() => {
     try {
       localStorage.setItem("grizzly_filtro_tutte_run", importTutteRun ? "1" : "0");
-      localStorage.setItem("grizzly_filtro_in_coda",  importInCoda  ? "1" : "0");
+      localStorage.removeItem("grizzly_filtro_in_coda"); // filtro tolto il 3/12
     } catch {}
-  }, [importTutteRun, importInCoda]);
+  }, [importTutteRun]);
   // openImportDati viene chiamata anche da timer e da effetti con closure
   // vecchie: deve leggere l'ambito da un ref, non dallo state.
   // Parte dal valore salvato, non da false: al primo caricamento openImportDati
@@ -1543,29 +1598,12 @@ function App() {
                          r.settore_confidenza, r.stato, r.icebreaker, r.fatturato]
       .filter(Boolean).join(" "), q);
   };
-  // "In coda" = aziende che aspettano un intervento e su cui si puo' ancora
-  // lavorare, cioe' che hanno un sito. Senza dominio non c'e' niente da
-  // classificare ne' da cui ricavare un indirizzo, quindi `sito_mancante` resta
-  // fuori: quella coda si smarca solo inserendo il sito a mano.
-  const eInCoda = r => {
-    if (!(r.sito_web||"").trim()) return false;
-    // `ricerca_esaurita` (v26, 3/11/2026) NON e' una coda, ed e' il motivo per
-    // cui quello stato esiste.
-    // Al 3/11 `url_ambigua` contava 1.385 aziende, ma 1.374 avevano GIA' il
-    // sito letto E Phantom passato: entrambe le strade percorse, zero
-    // candidati. Non c'era niente da revisionare — nessun URL fra cui
-    // scegliere — eppure il tab Code ne mostrava 1.385. Uno stato che
-    // prometteva lavoro inesistente, e che nascondeva le 11 vere.
-    // I timbri restano sulla riga: se nasce una terza strada per cercare una
-    // pagina, quelle aziende si ritrovano con una query.
-    if (r.stato === "ricerca_esaurita") return false;
-    if (r.stato === "url_ambigua" || r.stato === "linkedin_ko") return true;
-    // coda Classificazioni: stessi criteri del tab Code
-    if (r.settore_confidenza === "bassa" || r.settore_confidenza === "media") return true;
-    if (r.settore === "Altro") return true;
-    if (r.semaforo_verifica === "✗") return true;
-    return false;
-  };
+  // Il filtro «Aziende: In attesa» e la sua funzione `eInCoda` sono stati
+  // TOLTI il 3/12/2026, decisione di Alberto. Mostrava 139 aziende di cui 70
+  // gia' andate avanti, perche' i criteri di settore non guardavano lo stato,
+  // e lasciava fuori le `attesa_revisione` col settore buono. Chi aspetta una
+  // persona ora si legge dal gruppo «Aspettano te» (GRUPPI_STATI) e dal tab
+  // Code, che dicono la stessa cosa.
   // Quanti contatti abbiamo scritto NOI per ogni azienda, e quanti sono
   // persone. Si riempiono con una query piccola a parte (vedi
   // `caricaContatiPerAzienda`), non con un join annidato nella lista aziende:
@@ -1624,7 +1662,6 @@ function App() {
   const applicaFiltriImport = rows => (rows||[]).filter(r =>
     (!importPronteScraper || ePronta(r)) &&
     (!importDominiDiscordi || dominiDiscordi(r)) &&
-    (!importInCoda || eInCoda(r)) &&
     (importStatoFilter.size === 0 || importStatoFilter.has(r.stato)) &&
     (!importSettoreFilter || (importSettoreFilter === "__vuoto__" ? !r.settore : r.settore === importSettoreFilter)) &&
     (!importConfFilter    || (importConfFilter    === "__vuoto__" ? !r.settore_confidenza : r.settore_confidenza === importConfFilter)) &&
@@ -1957,7 +1994,7 @@ function App() {
   // aziende che la verifica indipendente non ha ancora toccato, quella forma
   // nascondeva 3.280 classificazioni su 4.303 — il contrario di cio' che
   // chiedeva. Le scartate vere, al 8 ottobre 2026, erano tre.
-  const CLASSIF_SELECT = "id,nome,sito_web,citta,regione,fatturato,settore,settore_confidenza,settore_motivazione,icebreaker,semaforo_verifica,note_verifica,settore_suggerito";
+  const CLASSIF_SELECT = "id,nome,stato,sito_web,citta,regione,fatturato,settore,settore_confidenza,settore_motivazione,icebreaker,semaforo_verifica,note_verifica,settore_suggerito";
   // Dal 25/11/2026 e' una condizione da mettere dentro un `and=(...)`, non un
   // parametro a se': la lista la combina con un secondo `or`.
   const CLASSIF_NON_SCARTATE = "or(semaforo_verifica.is.null,semaforo_verifica.neq.scartata)";
@@ -2104,7 +2141,7 @@ function App() {
         if(rows.length) {
           // Aggiorna solo se i dati sono effettivamente cambiati (evita re-render inutili)
           setClassifReview(s=>{
-            if(s.rows.length===rows.length && s.rows.every((x,i)=>x.id===rows[i].id&&x.settore===rows[i].settore&&x.semaforo_verifica===rows[i].semaforo_verifica)) return s;
+            if(s.rows.length===rows.length && s.rows.every((x,i)=>x.id===rows[i].id&&x.stato===rows[i].stato&&x.settore===rows[i].settore&&x.semaforo_verifica===rows[i].semaforo_verifica)) return s;
             return {...s,rows,loaded:true};
           });
         }
@@ -2965,7 +3002,10 @@ function App() {
       // Stessa regola della lista (caricaClassificazioni): anche le
       // `attesa_revisione` senza settore. Contatore e lista devono dire lo
       // stesso numero.
-      cnt("companies?and=(or(settore.not.is.null,stato.eq.attesa_revisione),or(settore_confidenza.in.(bassa,media),settore.eq.Altro,semaforo_verifica.in.(%E2%9A%A0,%E2%9C%97)),or(semaforo_verifica.is.null,semaforo_verifica.neq.scartata))&select=id&limit=1"),
+      // Dal 3/12/2026 conta solo «Da decidere» (daDecidere): le attesa_revisione
+      // che la lista carica, cioe' non scartate. L'«Altro da ripassare» non
+      // entra nei badge: non blocca niente.
+      cnt("companies?and=(stato.eq.attesa_revisione,or(semaforo_verifica.is.null,semaforo_verifica.neq.scartata))&select=id&limit=1"),
       // Arretrato: settore scritto, ma nessuno l'ha mai giudicato. Sono le
       // migrate del 24 settembre. Tenute fuori dalla coda di revisione perche'
       // non sono casi dubbi: sono casi non esaminati. Due cose diverse.
@@ -7398,13 +7438,13 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.16</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.17</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
             </button>
             {[
-              {key:"revisione",label:"Code",icon:"📋",badge:(codeQueue.urlAmbigue?.length||0)+(codeQueue.siti?.length||0)+(classifReview.loaded?classifReview.rows.filter(daRivedere).length:(queueCounts.classifDaRevedere||0))},
+              {key:"revisione",label:"Code",icon:"📋",badge:(codeQueue.urlAmbigue?.length||0)+(codeQueue.siti?.length||0)+(classifReview.loaded?classifReview.rows.filter(daDecidere).length:(queueCounts.classifDaRevedere||0))},
               {key:"classificatore",label:"Classificatore",icon:"🏷",badge:0},
               {key:"database",label:"CRM",icon:"🗄",badge:0},
               {key:"impostazioni",label:"Impostazioni",icon:"⚙",badge:0}
@@ -8840,7 +8880,7 @@ function App() {
                           // il referto le segnalava come guasto.
                           // Non e' una coda e non deve diventarlo: la pagina e'
                           // stata guardata, la risposta e' «nessuno». Come
-                          // `ricerca_esaurita`, resta fuori da `eInCoda`.
+                          // `ricerca_esaurita`, sta fra le «Finite» (GRUPPI_STATI).
                           {k:"nessuno_trovato",  label:"Nessuno trovato",    col:"#64748b",
                            desc:"La pagina LinkedIn è stata aperta e non c'era nessun ruolo utile. Lavorata, senza esito: non torna in coda."},
                           // Scartata a mano dal Classificatore: classificata,
@@ -8860,9 +8900,16 @@ function App() {
                         ];
                         return (
                           <div style={{display:"flex",flexWrap:"wrap",gap:5,padding:"6px 14px",borderBottom:`1px solid rgba(59,130,246,0.15)`,background:"rgba(59,130,246,0.03)"}}>
-                            {STATI_FILTRO.map(({k,label,col,desc})=>{
-                              const cnt = importDati.rows.filter(r=>r.stato===k).length;
-                              if(cnt===0) return null;
+                            {/* I CHIP IN TRE GRUPPI — 3/12/2026 (GRUPPI_STATI).
+                                «Aspettano te» mostra il conteggio anche a zero: e'
+                                il numero che risponde a «c'e' qualcosa da fare?», e
+                                zero e' una risposta. Gli altri gruppi tacciono gli
+                                stati vuoti, come prima. */}
+                            {GRUPPI_STATI.map(g=>{
+                              const chip = STATI_FILTRO.filter(x=>gruppoDiStato(x.k)===g.id);
+                              const pill = ({k,label,col,desc}) => {
+                                const cnt = importDati.rows.filter(r=>r.stato===k).length;
+                                if(cnt===0 && g.id!=="te") return null;
                               const on = importStatoFilter.has(k);
                               // Il significato viene PRIMA dell'istruzione: chi si
                               // ferma sul pulsante di solito vuole sapere cos'e'
@@ -8877,6 +8924,67 @@ function App() {
                                   <span>{label}</span>
                                   <span style={{fontSize:9,fontWeight:700,background:on?`${col}30`:"rgba(148,163,184,0.15)",borderRadius:3,padding:"0 4px"}}>{cnt}</span>
                                 </button>
+                              );
+                              };
+                              const totGruppo = importDati.rows.filter(r=>gruppoDiStato(r.stato)===g.id && STATI_FILTRO.some(x=>x.k===r.stato)).length;
+                              const accesoDentro = chip.some(x=>importStatoFilter.has(x.k));
+                              const chiuso = g.id==="finite" && !finiteAperte && !accesoDentro;
+                              return (
+                                <span key={g.id} title={g.spiega}
+                                  style={{display:"inline-flex",flexWrap:"wrap",alignItems:"center",gap:5,paddingRight:8,marginRight:3,borderRight:"1px solid rgba(148,163,184,0.15)"}}>
+                                  {g.id==="finite"
+                                    ? <button onClick={()=>setFiniteAperte(a=>!a)}
+                                        title={`${g.spiega}\n\nClicca per ${chiuso?"mostrare":"nascondere"} questi stati.`}
+                                        style={{fontSize:9,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",color:"#64748b",background:"transparent",border:"none",cursor:"pointer",padding:"0 2px"}}>
+                                        {chiuso?"▸":"▾"} {g.titolo} <span style={{fontWeight:400}}>({totGruppo})</span>
+                                      </button>
+                                    : <span style={{fontSize:9,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",color:g.id==="te"?"#c4b5fd":"#64748b"}}>{g.titolo}</span>}
+                                  {!chiuso && chip.map(x=><React.Fragment key={x.k}>{pill(x)}</React.Fragment>)}
+                                  {g.id==="macchina" && (<>
+                                    {/* v5.23 — risponde alla domanda «quali mando al Phantom?».
+                                        Accende da solo tutte le run: le pronte stanno sparse,
+                                        non nella sola run corrente. */}
+                                    {(()=>{
+                                      const n = applicaFiltriImport
+                                        ? (importDati.rows||[]).filter(ePronta).length : 0;
+                                      return (
+                                        <button onClick={async ()=>{
+                                            const attiva = !importPronteScraper;
+                                            setImportPronteScraper(attiva);
+                                            if (attiva) {
+                                              setImportStatoFilter(new Set());
+                                              if (!importTutteRunRef.current) {
+                                                importTutteRunRef.current = true;
+                                                setImportTutteRun(true);
+                                                await openImportDati(null);
+                                              }
+                                            }
+                                          }}
+                                          title={"Solo le aziende su cui ha senso lanciare lo Scraper adesso:\n" +
+                                                 "LinkedIn verificato, su HubSpot sono ancora «lead», e non le ha\n" +
+                                                 "mai lavorate nessuno — ne' Grizzly ne' il commerciale.\n" +
+                                                 "Esclude trattative aperte, clienti, e chi ha gia' contatti sul CRM."}
+                                          style={{padding:"3px 10px",fontSize:10,fontWeight:700,borderRadius:5,cursor:"pointer",whiteSpace:"nowrap",
+                                            // Stessa regola di tutti gli altri filtri (19/11): spento
+                                            // e' grigio, acceso prende il suo colore. Prima era
+                                            // arancione anche da spento e si leggeva come un filtro
+                                            // gia' attivo. Un'interfaccia si impara dalla regola,
+                                            // non dai casi speciali.
+                                            color: importPronteScraper ? "#fff" : "#94a3b8",
+                                            background: importPronteScraper ? "rgba(249,115,22,0.35)" : "transparent",
+                                            border: `1px solid ${importPronteScraper ? "rgba(249,115,22,0.7)" : "rgba(148,163,184,0.25)"}`}}>
+                                          {/* Il numero si vede SEMPRE, zero compreso. Nasconderlo
+                                              quando e' zero sembra un dettaglio ed e' lo stesso
+                                              difetto corretto cinque volte questo mese: chi guarda
+                                              non distingue «non ce n'e' nessuna» da «non l'ho
+                                              contato». Il 19/11 Alberto ha chiesto proprio
+                                              «non leggo il numero» — e la risposta era zero. */}
+                                          ⧉ Pronte per lo Scraper <span style={{opacity:n?1:0.5}}>({n})</span>
+                                        </button>
+                                      );
+                                    })()}
+                                  </>)}
+                                </span>
                               );
                             })}
                             {/* ── Tendine settore e confidenza ── */}
@@ -8928,26 +9036,7 @@ function App() {
                                 if (attiva===importTutteRun) return;
                                 importTutteRunRef.current = attiva;  // subito: openImportDati lo legge ora
                                 setImportTutteRun(attiva);
-                                if (!attiva) setImportInCoda(false); // senza l'ambito il filtro coda non ha senso
                                 await openImportDati(attiva ? null : runStart);
-                              }} C={C}/>
-                            <Selettore label="Aziende" valore={importInCoda?"coda":"tutte"}
-                              opzioni={[
-                                {v:"tutte", testo:"Tutte",    titolo:"Tutte le aziende caricate"},
-                                {v:"coda",  testo:"In attesa", titolo:"Solo quelle con sito che aspettano un intervento: URL ambiguo, LinkedIn non trovato, classificazione da rivedere"},
-                              ]}
-                              onChange={async v=>{
-                                const attiva = v==="coda";
-                                if (attiva===importInCoda) return;
-                                setImportInCoda(attiva);
-                                if (attiva) {
-                                  setImportStatoFilter(new Set());   // il criterio lo applica eInCoda
-                                  if (!importTutteRun) {             // le code pescano da tutte le run
-                                    importTutteRunRef.current = true;
-                                    setImportTutteRun(true);
-                                    await openImportDati(null);
-                                  }
-                                }
                               }} C={C}/>
                             {/* I DOMINI CHE SI CONTRADDICONO — 23/11.
                                 Sta qui e non in Leads perche' la domanda e'
@@ -8961,7 +9050,6 @@ function App() {
                                     const attiva = !importDominiDiscordi;
                                     setImportDominiDiscordi(attiva);
                                     if (attiva) {
-                                      setImportInCoda(false);
                                       setImportPronteScraper(false);
                                       setImportStatoFilter(new Set());
                                       if (!importTutteRunRef.current) {
@@ -8980,49 +9068,6 @@ function App() {
                                     background: importDominiDiscordi ? "rgba(168,85,247,0.35)" : "transparent",
                                     border: `1px solid ${importDominiDiscordi ? "rgba(168,85,247,0.7)" : "rgba(148,163,184,0.25)"}`}}>
                                   ⚠ Domini discordi <span style={{opacity:n?1:0.5}}>({n})</span>
-                                </button>
-                              );
-                            })()}
-                            {/* v5.23 — risponde alla domanda «quali mando al Phantom?».
-                                Accende da solo tutte le run: le pronte stanno sparse,
-                                non nella sola run corrente. */}
-                            {(()=>{
-                              const n = applicaFiltriImport
-                                ? (importDati.rows||[]).filter(ePronta).length : 0;
-                              return (
-                                <button onClick={async ()=>{
-                                    const attiva = !importPronteScraper;
-                                    setImportPronteScraper(attiva);
-                                    if (attiva) {
-                                      setImportInCoda(false);
-                                      setImportStatoFilter(new Set());
-                                      if (!importTutteRunRef.current) {
-                                        importTutteRunRef.current = true;
-                                        setImportTutteRun(true);
-                                        await openImportDati(null);
-                                      }
-                                    }
-                                  }}
-                                  title={"Solo le aziende su cui ha senso lanciare lo Scraper adesso:\n" +
-                                         "LinkedIn verificato, su HubSpot sono ancora «lead», e non le ha\n" +
-                                         "mai lavorate nessuno — ne' Grizzly ne' il commerciale.\n" +
-                                         "Esclude trattative aperte, clienti, e chi ha gia' contatti sul CRM."}
-                                  style={{padding:"3px 10px",fontSize:10,fontWeight:700,borderRadius:5,cursor:"pointer",whiteSpace:"nowrap",
-                                    // Stessa regola di tutti gli altri filtri (19/11): spento
-                                    // e' grigio, acceso prende il suo colore. Prima era
-                                    // arancione anche da spento e si leggeva come un filtro
-                                    // gia' attivo. Un'interfaccia si impara dalla regola,
-                                    // non dai casi speciali.
-                                    color: importPronteScraper ? "#fff" : "#94a3b8",
-                                    background: importPronteScraper ? "rgba(249,115,22,0.35)" : "transparent",
-                                    border: `1px solid ${importPronteScraper ? "rgba(249,115,22,0.7)" : "rgba(148,163,184,0.25)"}`}}>
-                                  {/* Il numero si vede SEMPRE, zero compreso. Nasconderlo
-                                      quando e' zero sembra un dettaglio ed e' lo stesso
-                                      difetto corretto cinque volte questo mese: chi guarda
-                                      non distingue «non ce n'e' nessuna» da «non l'ho
-                                      contato». Il 19/11 Alberto ha chiesto proprio
-                                      «non leggo il numero» — e la risposta era zero. */}
-                                  ⧉ Pronte per lo Scraper <span style={{opacity:n?1:0.5}}>({n})</span>
                                 </button>
                               );
                             })()}
@@ -9049,14 +9094,14 @@ function App() {
                             {(()=>{
                               const n = applicaFiltriImport(importDati.rows).length;
                               const tot = importDati.rows.length;
-                              const filtrato = importStatoFilter.size>0||importSettoreFilter||importConfFilter||importSearch||importInCoda;
+                              const filtrato = importStatoFilter.size>0||importSettoreFilter||importConfFilter||importSearch;
                               return (
                                 <div style={{display:"flex",alignItems:"center",gap:6,marginLeft:"auto"}}>
                                   <span style={{fontSize:10,fontWeight:600,color:filtrato?"#93c5fd":C.muted}}>
                                     {filtrato ? `${n} di ${tot}` : `${tot} aziend${tot===1?"a":"e"}`}
                                   </span>
                                   {filtrato&&(
-                                  <button onClick={()=>{setImportStatoFilter(new Set());setImportSettoreFilter("");setImportConfFilter("");setImportSearch("");setImportInCoda(false);setImportPronteScraper(false);}}
+                                  <button onClick={()=>{setImportStatoFilter(new Set());setImportSettoreFilter("");setImportConfFilter("");setImportSearch("");setImportPronteScraper(false);}}
                                     style={{padding:"3px 8px",borderRadius:5,border:"1px solid rgba(148,163,184,0.2)",background:"transparent",color:"#64748b",cursor:"pointer",fontSize:10}}>
                                     ✕ Azzera filtri
                                   </button>)}
@@ -9915,7 +9960,8 @@ function App() {
           // avanti — una telefonata, un ripasso fra sei mesi. Un'azienda che
           // sparisce in silenzio non permette di decidere niente.
           const scartaClassif = async (id) => {
-            const ok = await _classifPatch(id, {semaforo_verifica:'scartata', stato:'dati_insufficienti'});
+            const rigaScartata = classifReview.rows.find(r=>r.id===id);
+            const ok = await _classifPatch(id, {semaforo_verifica:'scartata', ...statoDopoRevisione(rigaScartata,'dati_insufficienti')});
             if (!ok) { showToast('Errore'); return; }
             setClassifReview(s=>({...s, rows:s.rows.filter(r=>r.id!==id)}));
             setClassifEdit(s=>{const n={...s};delete n[id];return n;});
@@ -9935,11 +9981,17 @@ function App() {
             const iceFin    = e.icebreaker!==undefined?e.icebreaker:row.icebreaker;
             const sitoFin   = e.sito_web!==undefined?e.sito_web:row.sito_web;
             // Salva + promuove a classificata → Phantom la prenderà al prossimo giro
-            const ok=await _classifPatch(id,{settore:settoreFin,icebreaker:iceFin,sito_web:sitoFin,settore_confidenza:'alta',semaforo_verifica:'✓',settore_suggerito:null,stato:'classificata'});
+            const ok=await _classifPatch(id,{settore:settoreFin,icebreaker:iceFin,sito_web:sitoFin,settore_confidenza:'alta',semaforo_verifica:'✓',settore_suggerito:null,...statoDopoRevisione(row,'classificata')});
             if(!ok){showToast('Errore salvataggio');return;}
             setClassifReview(s=>({...s,rows:s.rows.filter(r=>r.id!==id)}));
             setClassifEdit(s=>{const n={...s};delete n[id];return n;});
-            showToast('✓ Salvato — Phantom la processerà al prossimo giro');
+            if (statoDopoRevisione(row,'classificata').stato) showToast('✓ Salvato — Phantom la processerà al prossimo giro');
+            else {
+              // Gia' avanti: lo stato resta. Il settore che conta per le campagne
+              // e' `industry` su HubSpot, e lo cambia Alberto (decisione 25/11).
+              showToast('✓ Settore salvato in Grizzly — stato invariato. Se serve, aggiornalo anche su HubSpot');
+              pushLog("info", `🏷 ${row.nome}: settore «${settoreFin}» salvato in Grizzly, stato «${row.stato}» invariato. Su HubSpot (industry) va cambiato a mano`);
+            }
             fetchQueueCounts();
           };
 
@@ -10087,7 +10139,7 @@ function App() {
               <div style={{display:"flex",alignItems:"center",gap:6,padding:"8px 16px",borderBottom:`1px solid ${C.border}`,flexShrink:0}}>
                 {[
                   {key:"siti_mancanti", icon:"🌐", label:"Siti Mancanti", badge:codeQueue.siti?.length||0},
-                  {key:"classificazione", icon:"🏷", label:"Classificazioni", badge:classifReview.loaded?classifReview.rows.filter(daRivedere).length:(queueCounts.classifDaRevedere||0)},
+                  {key:"classificazione", icon:"🏷", label:"Classificazioni", badge:classifReview.loaded?classifReview.rows.filter(daDecidere).length:(queueCounts.classifDaRevedere||0)},
                   {key:"url_ambigui", icon:"🔗", label:"URL Ambigui", badge:codeQueue.urlAmbigue?.length||0},
                 ].map(st=>{
                   const active = codeSubTab===st.key;
@@ -10604,7 +10656,9 @@ function App() {
                   if(r.settore_confidenza==='media') return {bg:'rgba(251,191,36,.08)',border:'rgba(251,191,36,.28)',color:'#fbbf24'};
                   return {bg:'rgba(100,116,139,.08)',border:'rgba(100,116,139,.25)',color:'#64748b'};
                 };
-                const manualRows=classifReview.rows.filter(daRivedere);
+                const righeDecidere = classifReview.rows.filter(daDecidere);
+                const righeRipassare = ordinaRipasso(classifReview.rows.filter(altroDaRipassare));
+                const manualRows = classifVista==='decidere' ? righeDecidere : righeRipassare;
                 const filtered=manualRows.filter(r=>{
                   // La ricerca si somma alla pill attiva: cercare un'azienda che sta
                   // in un'altra categoria non deve dare "nessun risultato" senza
@@ -10637,6 +10691,15 @@ function App() {
                   <div style={{display:"flex",flexDirection:"column",flex:1,minHeight:0}}>
                     {/* FILTER BAR */}
                     <div style={{padding:"7px 14px",borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:4,flexShrink:0,background:C.bg,flexWrap:"wrap"}}>
+                      {/* DUE ELENCHI — 3/12/2026. Il numero si vede sempre, zero compreso. */}
+                      <Selettore label="Elenco" valore={classifVista}
+                        opzioni={[
+                          {v:"decidere",  testo:`Da decidere (${righeDecidere.length})`,
+                           titolo:"Aziende ferme in «attesa revisione»: finché non decidi il settore non vanno avanti. Sono queste a contare nel badge."},
+                          {v:"ripassare", testo:`Altro da ripassare (${righeRipassare.length})`,
+                           titolo:"Settore «Altro» su aziende già andate avanti: non bloccano niente. In cima quelle con persone, che con un settore vero potrebbero andare in campagna. Salvare qui NON cambia lo stato."},
+                        ]}
+                        onChange={v=>{setClassifVista(v);setClassifFilter('tutti');setClassifSelected(0);}} C={C}/>
                       {[
                         {k:'tutti',     l:'Tutti'},
                         {k:'errore',    l:'✗ Settore diverso'},
@@ -10701,14 +10764,14 @@ function App() {
                         {/* PILLS BAR */}
                         <div style={{display:"flex",alignItems:"center",gap:5,padding:"5px 14px",borderBottom:`1px solid ${C.border}`,flexShrink:0,overflowX:"auto",background:C.surface,minHeight:38}}>
                           {filtered.length===0
-                            ? <span style={{fontSize:11,color:C.green}}>✓ Nessuna azienda da rivedere</span>
+                            ? <span style={{fontSize:11,color:C.green}}>{classifVista==='decidere'?"✓ Nessuna azienda ferma ad aspettare una decisione":"✓ Nessuna azienda «Altro» da ripassare"}</span>
                             : <>
                                 <span style={{fontSize:9,color:"#2d3a50",flexShrink:0,marginRight:2}}>{filtered.length}</span>
                                 {filtered.map((r,i)=>{
                                   const pc=pillColor(r);
                                   const isSel=i===selIdx;
                                   return (
-                                    <div key={r.id} onClick={()=>setClassifSelected(i)} title={r.nome}
+                                    <div key={r.id} onClick={()=>setClassifSelected(i)} title={`${r.nome} — ${r.stato||""}`}
                                       style={{width:24,height:24,minWidth:24,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",
                                         fontSize:10,fontWeight:600,cursor:"pointer",flexShrink:0,transition:"all .12s",
                                         background:isSel?"rgba(59,130,246,.2)":pc.bg,
@@ -10796,7 +10859,13 @@ function App() {
                                   <div style={{fontSize:9,color:C.muted,fontWeight:700,textTransform:"uppercase",letterSpacing:".06em",marginBottom:3}}>Sito web</div>
                                   <input value={curSito} onChange={e=>setField(row.id,'sito_web',e.target.value)} placeholder="nessun sito"
                                     style={{background:C.bg,border:`1px solid ${curSito!==(row.sito_web||'')?C.accent:C.border}`,borderRadius:4,padding:"5px 8px",fontSize:11,color:"#60a5fa",fontFamily:"'JetBrains Mono',monospace",outline:"none",width:"100%",boxSizing:"border-box"}}/>
-                                  {curSito!==(row.sito_web||'')&&(
+                                  {curSito!==(row.sito_web||'')&&!statoDopoRevisione(row,'nuovo').stato&&(
+                                    <div style={{marginTop:6,fontSize:10,color:C.muted,lineHeight:1.5}}>
+                                      Azienda già avanti («{row.stato}»): rimandarla al classificatore la riporterebbe
+                                      indietro nella pipeline. Se il sito è sbagliato, va guardata da Ricerca Aziende.
+                                    </div>
+                                  )}
+                                  {curSito!==(row.sito_web||'')&&!!statoDopoRevisione(row,'nuovo').stato&&(
                                     <div style={{marginTop:6,padding:"7px 9px",borderRadius:5,background:"rgba(59,130,246,0.07)",border:"1px solid rgba(59,130,246,0.25)"}}>
                                       <div style={{fontSize:10,color:C.text,lineHeight:1.5,marginBottom:6}}>
                                         Hai cambiato il sito. Settore, motivazione e icebreaker erano
@@ -11033,7 +11102,6 @@ function App() {
                     setImportSettoreFilter("");
                     setImportConfFilter("");
                     setImportSearch("");
-                    setImportInCoda(false);
                   }
                   setSelezionaDaElenco(s=>({...s, esito:{chiesti:chiesti.length, trovati:trovati.length, mancanti}}));
                   pushLog(mancanti.length?"warn":"ok",
