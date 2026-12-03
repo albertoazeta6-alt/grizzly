@@ -1044,15 +1044,21 @@ const pipelineOccupata = (fasi, syncDaCodeDal, ora, lavoroAMano = false) =>
 // che dice chi sta lavorando, su cosa e a che punto — o che non lavora nessuno.
 // Tre esiti, non due: «fermo» e' una risposta, e in pausa lo si dice.
 const ETICHETTE_FASI = {import:"Import", classifica:"Classificatore", company:"Phantom (pagine LinkedIn)", hubspot:"Aggiornamento HubSpot"};
-const fraseAdesso = ({fasi, icebreaker, inPausa}) => {
+// 3/12 sera, Alberto: «ho fatto queste operazioni ma in ADESSO risultava
+// sempre "niente in corso"». ✉ Cerca info, la ricerca email delle persone,
+// l'invio a HubSpot + Lemlist e il referto lavoravano FUORI dalle schede e
+// dall'icebreaker: la riga non li vedeva. Ora ogni lavoro lungo si annuncia in
+// `attivita` (un elenco di frasi) e la riga le dice tutte, insieme alle fasi.
+const fraseAdesso = ({fasi, icebreaker, inPausa, attivita}) => {
+  const pezzi = [];
   if (icebreaker) {
     const pos = icebreaker.totale ? ` ${icebreaker.fatti||0}/${icebreaker.totale}` : "";
-    return {lavora:true, testo:`✍ Icebreaker al lavoro su aziende scelte da te:${pos}${icebreaker.corrente ? ` · ${icebreaker.corrente}` : ""}`};
+    pezzi.push(`✍ Icebreaker al lavoro su aziende scelte da te:${pos}${icebreaker.corrente ? ` · ${icebreaker.corrente}` : ""}`);
   }
-  const attive = (fasi || []).filter(f => FASI_DELLA_PIPELINE.includes(f.id) && f.stato === "in_corso");
-  if (attive.length) {
-    return {lavora:true, testo: attive.map(f => `${ETICHETTE_FASI[f.id] || f.id}${f.dettaglio ? `: ${f.dettaglio}` : " al lavoro"}`).join("  ·  ")};
-  }
+  (fasi || []).filter(f => FASI_DELLA_PIPELINE.includes(f.id) && f.stato === "in_corso")
+    .forEach(f => pezzi.push(`${ETICHETTE_FASI[f.id] || f.id}${f.dettaglio ? `: ${f.dettaglio}` : " al lavoro"}`));
+  (attivita || []).filter(Boolean).forEach(t => pezzi.push(t));
+  if (pezzi.length) return {lavora:true, testo: pezzi.join("  ·  ")};
   if (inPausa) return {lavora:false, testo:"⏸ In pausa: niente parte da solo finché non premi Riprendi"};
   return {lavora:false, testo:"Fermo: niente in corso"};
 };
@@ -1991,6 +1997,12 @@ function App() {
   const pendingPhantomHubspotRef = React.useRef([]); // IDs aziende Code-path in attesa di sync HubSpot dopo Phantom
   const syncDaCodeDalRef = React.useRef(0); // quando e' partito il sync HubSpot da Code: vedi pipelineOccupata
   const lavoroAManoRef = React.useRef(false); // ✍ Icebreaker in corso: occupa la pipeline
+  // I lavori lunghi che non hanno una scheda (3/12/2026): chiave → frase.
+  // Si apre all'avvio, si aggiorna dall'avanzamento, si chiude a fine lavoro
+  // su TUTTE le uscite (fatto, errore, agente muto, tempo scaduto).
+  const [attivita, setAttivita] = useState({});
+  const segnaAttivita  = (k, testo) => setAttivita(a => (a[k] === testo ? a : {...a, [k]: testo}));
+  const chiudiAttivita = (k) => setAttivita(a => { if (!(k in a)) return a; const n = {...a}; delete n[k]; return n; });
   const riclassificaSceltaRef = React.useRef(0); // quante aziende sta riclassificando 🏷 Classifica (0 = giro normale)
   const lemlistHadContactsRef   = React.useRef(false); // evita auto-complete prima che l'extension carichi i contatti
   const lemlistAutoFiredRef     = React.useRef(false); // guard anti-doppio-lancio avviaLemlist automatico
@@ -5951,6 +5963,7 @@ function App() {
         return;
       }
       pushLog("ok", `▶ Ricerca info avviata su ${ids.length} aziend${ids.length===1?"a":"e"}`);
+      segnaAttivita("info", `✉ Ricerca info: avviata su ${ids.length} aziend${ids.length===1?"a":"e"}`);
       showToast(`✓ Ricerca info avviata (${ids.length})`);
       setImportSelected(new Set());
       avviaPollingEmailAziendali(base);
@@ -5983,9 +5996,11 @@ function App() {
           // `dominio_diverso` NON entra nella somma: quei contatti sono gia'
           // contati in `trovate`. E' un'etichetta, non un esito.
           pushLog("info", `⟳ Ricerca email: ${fatte}/${u.totale||"?"}${u.nome_corrente?` · ${u.nome_corrente}`:""}`);
+          segnaAttivita("info", `✉ Ricerca info: ${fatte}/${u.totale||"?"}${u.nome_corrente?` · ${u.nome_corrente}`:""}`);
           return;
         }
         clearInterval(emailPollRef.current); emailPollRef.current = null;
+        chiudiAttivita("info");
         if (u.fase === "errore") {
           pushLog("error", `✕ Ricerca email interrotta: ${u.errore_fatale||"errore agente"}`);
           return;
@@ -7037,6 +7052,7 @@ function App() {
     try {
       await fetch(MAKE.cercaEmail, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({runId, secret:MAKE_SECRET, contacts: contactsPayload})});
       pushLog("ok", `✓ Webhook Carica Contatti lanciato per ${contactsPayload.length} contatti`);
+      segnaAttivita("invio", `📤 Invio a HubSpot + Lemlist: 0/${contactsPayload.length}`);
     } catch(e) {
       pushLog("error", "✕ Errore invio contatti a HubSpot + Lemlist: " + e.message);
       return;
@@ -7080,6 +7096,7 @@ function App() {
       attempts++;
       if (attempts > maxAttempts) {
         clearInterval(pollTimer);
+        chiudiAttivita("invio");
         const arrivati = ultimeRighe.filter(r=>r.stato==="inviato").length;
         const fermi = {};
         ultimeRighe.filter(r=>!TERMINAL.has(r.stato)).forEach(r=>{ fermi[r.stato]=(fermi[r.stato]||0)+1; });
@@ -7105,6 +7122,7 @@ function App() {
           `contacts?id=in.(${contactIds.join(",")})&select=id,nome_completo,stato`);
         if (!rows || !rows.length) return;
         ultimeRighe = rows;
+        segnaAttivita("invio", `📤 Invio a HubSpot + Lemlist: ${rows.filter(r=>r.stato==="inviato").length}/${contactIds.length}`);
         let allDone = true;
         rows.forEach(row => {
           const prev = statiPrecedenti[row.id];
@@ -7123,6 +7141,7 @@ function App() {
         });
         if (allDone && attempts > 1) {
           clearInterval(pollTimer);
+          chiudiAttivita("invio");
           const inviati = rows.filter(r=>r.stato==="inviato").length;
           const scartati = rows.filter(r=>r.stato==="scartato").length;
           // Se Supabase ha restituito meno righe di quante ne abbiamo mandate,
@@ -7237,6 +7256,7 @@ function App() {
       // rumore diventerebbe un silenzio, che e' peggio.
       lottoIgnotoAvvisatoRef.current = false;
       pushLog("ok", `▶ Ricerca email avviata su ${quanti} contatt${quanti===1?"o":"i"}`);
+      segnaAttivita("email", `🔎 Ricerca email: avviata su ${quanti} contatt${quanti===1?"o":"i"}`);
       showToast(`✓ Ricerca email avviata (${quanti})`);
       setContattiSelected(new Set());
       avviaPollingEmailPersone(base);
@@ -7262,6 +7282,7 @@ function App() {
           if (++muto >= MUTO_MAX) {
             clearInterval(emailPersonaPollRef.current); emailPersonaPollRef.current = null;
             ricercaEmailInCorsoRef.current = false;
+            chiudiAttivita("email");
             pushLog("warn", "⬡ L'agente non risponde da un minuto: smetto di seguire la ricerca. Controlla il log dell'agente e, se le email sono state trovate, invia i contatti a mano.");
           }
           return;
@@ -7271,9 +7292,11 @@ function App() {
         const u = sj?.ultimo_run || {};
         if (sj.in_corso) {
           pushLog("info", `⟳ Ricerca email: ${u.processati||0}/${u.totale||"?"} · ${u.trovate||0} trovate${u.nome_corrente?` · ${u.nome_corrente}`:""}`);
+          segnaAttivita("email", `🔎 Ricerca email: ${u.processati||0}/${u.totale||"?"} · ${u.trovate||0} trovate${u.nome_corrente?` · ${u.nome_corrente}`:""}`);
           return;
         }
         clearInterval(emailPersonaPollRef.current); emailPersonaPollRef.current = null;
+        chiudiAttivita("email");
         // Da qui in poi il run e' concluso, comunque sia andato: la sicura si
         // abbassa su TUTTI e tre gli esiti, non solo su quello buono.
         ricercaEmailInCorsoRef.current = false;
@@ -7324,6 +7347,7 @@ function App() {
         if (++muto >= MUTO_MAX) {
           clearInterval(emailPersonaPollRef.current); emailPersonaPollRef.current = null;
           ricercaEmailInCorsoRef.current = false;
+          chiudiAttivita("email");
           pushLog("warn", "⬡ L'agente non risponde da un minuto: smetto di seguire la ricerca. Controlla il log dell'agente e, se le email sono state trovate, invia i contatti a mano.");
         }
       }
@@ -7685,7 +7709,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.22</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.23</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -8058,7 +8082,8 @@ function App() {
                 <div style={{flex:1,minWidth:0,display:"flex",flexDirection:"column",position:"relative",paddingRight:logWidth+16,maxHeight:"calc(100vh - 300px)",overflowY:"auto"}}>
                 {/* ── ADESSO (3/12/2026): chi lavora, su cosa, a che punto ── */}
                 {(()=>{
-                  const a = fraseAdesso({fasi, icebreaker:icebreakerRun, inPausa:pausaTutto});
+                  const a = fraseAdesso({fasi, icebreaker:icebreakerRun, inPausa:pausaTutto,
+                    attivita:[...Object.values(attivita), refertoInCorso ? "📋 Referto: controllo in corso" : null]});
                   return (
                     <div title="Cosa sta facendo Grizzly in questo momento. Il dettaglio di ogni passo sta nel log a destra."
                       style={{display:"flex",alignItems:"center",gap:8,marginBottom:8,padding:"6px 12px",borderRadius:6,fontSize:12,
