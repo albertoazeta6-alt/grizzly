@@ -1027,6 +1027,41 @@ const pulisciProfilo = url => {
   return /^https?:\/\//i.test(u) ? u.replace(/^http:/i, "https:") : "https://" + u;
 };
 
+// L'INFO NASCE DA SOLA DOPO OGNI CLASSIFICAZIONE — 3/12/2026.
+//
+// Il classificatore, leggendo il sito, cerca sempre l'indirizzo info (chiesto
+// da Alberto il 22/10) e lo scrive in `companies.email_generica`. Ma una
+// colonna non e' un contatto: Lemlist non la vede. Fino a oggi il passo
+// colonna → contatto «Info» lo faceva solo il tasto «✉ Cerca info», e i
+// contatti info in Leads erano nati tutti da giri lanciati a mano (22/10,
+// 23/10, 26/10, 4/11). Alberto ricordava un passaggio automatico che nella
+// storia del codice non c'e' mai stato.
+//
+// Chi entra:
+//   · ha un'email raccolta;
+//   · non ha ancora un contatto Info (`tipo='generico'`). Le PERSONE non
+//     contano: «potrebbero esserci contatti diretti e mancare una info»
+//     (Alberto, 3/12). Nel giorno della regola erano 4 aziende cosi':
+//     REBA, MAGNETEC, ELEPONTIGGIA, BASAGNI;
+//   · HubSpot non ha gente sua (`hs_contatti` > 0 → fuori; e' la regola
+//     sopra tutte, e il referto la applica gia' dal 26/11). NULL = «non si
+//     sa»: si tiene, come fa il referto;
+//   · non e' in uno stato terminale.
+// Il filtro PEC/segnaposto NON si ricopia qui: lo applica l'agente, che e'
+// l'unico posto dove la regola e' scritta.
+// Chi esce: chi riceve il contatto Info, per costruzione. Chi viene respinto
+// dai filtri resta fuori dalla coda perche' la coda e' il lotto appena
+// classificato, non l'archivio: non torna a ogni giro.
+const STATI_SENZA_INFO = ["esclusa", "nogo", "dati_insufficienti", "hubspot_errore"];
+const daCercareInfo = az => {
+  if (!az || !(az.email_generica || "").trim()) return false;
+  if (STATI_SENZA_INFO.includes(az.stato)) return false;
+  if ((az.contacts || []).some(c => c.tipo === "generico")) return false;
+  const hs = az.hs_contatti;
+  if (hs !== null && hs !== undefined && Number(hs) > 0) return false;
+  return true;
+};
+
 // LA PIPELINE E' OCCUPATA? — 3/12/2026.
 // Alle 11:28:47 del 3/12, finito Phantom su MAC PORT, nello stesso secondo
 // sono partiti il sync HubSpot «da Code» (post-Phantom) e l'auto-avvio del
@@ -2610,7 +2645,20 @@ function App() {
       }
 
       // Determina se pipeline è attualmente in corso
-      const pipelineInCorso = pipelineOccupata(fasiRef.current, syncDaCodeDalRef.current, Date.now(), lavoroAManoRef.current);
+      //
+      // `let`, non `const` — 3/12/2026, 15:36:13. Il valore e' una fotografia
+      // scattata PRIMA dei lanci di questo giro: se nel giro parte il
+      // classificatore, la fotografia continua a dire «libera» e anche Phantom
+      // parte, nello stesso secondo. Visto da Alberto: «Auto-avvio
+      // classificatore (2 aziende)» e «Auto-avvio Phantom (RUSSO IMPIANTI,
+      // BERTESINA)» alle 15:36:13. Era lo stesso difetto del sync HubSpot del
+      // 6 ottobre (vedi `phantomOra` qui sotto), su un'altra coppia.
+      // Regola: CHI PARTE OCCUPA LA PIPELINE PER IL RESTO DEL GIRO. Ogni
+      // lancio automatico qui sotto la segna; il giro dopo la rilegge dalle
+      // fasi, che ormai lo sanno.
+      // Precede il classificatore, non Phantom: le aziende che classifica
+      // finiscono in `classificata` e Phantom le prende tutte insieme dopo.
+      let pipelineInCorso = pipelineOccupata(fasiRef.current, syncDaCodeDalRef.current, Date.now(), lavoroAManoRef.current);
       setPipelineCorso(pipelineInCorso);
 
       // ── Auto-trigger di fetchCounters ────────────────────────────────────────
@@ -2645,6 +2693,7 @@ function App() {
           pendingAutoClassificaRef.current = false;
           pushLog("info", `↺ Auto-avvio classificatore (${nuovo} aziend${nuovo===1?"a":"e"} in attesa)`);
           rilanciClassificatoreRef.current?.();
+          pipelineInCorso = true;   // occupata per il resto del giro (vedi sopra)
         } else if (!pendingAutoClassificaRef.current) {
           pendingAutoClassificaRef.current = true;
           pushLog("info", `⏳ Pipeline in corso — classificatore auto in attesa (${nuovo} aziend${nuovo===1?"a":"e"})`);
@@ -2813,6 +2862,7 @@ function App() {
           rilancioCompanyIdsRef.current = ids;
           pendingPhantomHubspotRef.current = ids; // salva per sync HubSpot post-Phantom
           fetchAzSenzaSitoRef.current?.();
+          pipelineInCorso = true;   // occupata per il resto del giro (vedi sopra)
         }
         // ids.length === 0: trigger spurio (nessuna azienda classificata da Code) — nessun log, nessun Phantom
       } else if (classificataRows.length > 0 && pipelineInCorso && !pendingAutoClassificaRef.current) {
@@ -3821,6 +3871,13 @@ function App() {
               setFaseS("classifica","completato",{completato:new Date().toISOString(),dettaglio:esito});
               sbWritePipelineState("classifica","completato",esito);
               pushLog("ok",`✓ Classificazione completata — ${esito}`);
+              // L'Info sulle aziende classificate in QUESTO giro: `classificato_il`
+              // dall'avvio del giro in poi. Vale per tutte le classificazioni —
+              // automatica, tutta la coda, 🏷 Classifica — perche' passano tutte
+              // da qui. Senza l'avvio dell'agente non si sa quale sia il giro:
+              // meglio non partire che prendere l'archivio intero.
+              if (ur.avviato_il) infoAutomaticheRef.current?.(`classificato_il=gte.${encodeURIComponent(ur.avviato_il)}`, "la classificazione");
+              else pushLog("warn", "⚠ Info dopo la classificazione: l'agente non ha detto quando è partito il giro — non avviata, restano nel referto (voce 5)");
               return;
             }
             // Stop manuale: agente segnala fase=interrotto
@@ -5577,7 +5634,7 @@ function App() {
           senzaId.slice(0,10).map(c => `   · ${c.companies?.nome||"?"} — ${c.email||"(senza email)"}`));
       }
 
-      // 5 · email raccolta che non e' mai diventata un contatto
+      // 5 · email raccolta che non e' mai diventata un contatto Info
       //
       // E' il #171, e il numero ha deciso la forma: su 3.081 aziende con
       // `email_generica` quelle senza nessun contatto sono NOVE. Un
@@ -5602,14 +5659,23 @@ function App() {
       // significa».
       // `hs_contatti` > 0 con zero contatti nostri = gente di HubSpot. NULL vuol
       // dire «non si sa», non «nessuno»: quelle restano segnalate.
-      const gestitaDaHubspot = (a) => a.hs_contatti !== null && a.hs_contatti !== undefined && Number(a.hs_contatti) > 0;
+      //
+      // DAL 3/12/2026 LA REGOLA E' `daCercareInfo`, la stessa dell'Info
+      // automatica dopo la classificazione. Prima qui si chiedeva «nessun
+      // contatto», ora «nessun Info»: un'azienda con le persone e senza Info
+      // e' un Info che manca (Alberto: «potrebbero esserci contatti diretti e
+      // mancare una info»). Una regola sola: se l'automatismo non parte, le
+      // aziende che salta sono esattamente quelle che questa voce elenca.
+      // La frase vecchia («se si rilancia la conversione, quei contatti
+      // ritornano») e' stata tolta: diceva una cosa vera solo per i contatti
+      // cancellati a mano, ed era letta come un avvertimento su tutti.
       const raccolteOrfane = (await sbTutte(url, h,
-        "companies?select=id,nome,email_generica,hs_contatti,contacts(id)&email_generica=not.is.null"))
-        .filter(a => (a.email_generica||"").trim() && !(a.contacts||[]).length && !gestitaDaHubspot(a));
+        "companies?select=id,nome,stato,email_generica,hs_contatti,contacts(tipo)&email_generica=not.is.null"))
+        .filter(daCercareInfo);
       if (raccolteOrfane.length) {
         trovati++;
         pushAttenzioneGruppo(
-          `📋 ${raccolteOrfane.length} aziende hanno un'email raccolta ma NESSUN contatto: se si rilancia la conversione, quei contatti ritornano`,
+          `📋 ${raccolteOrfane.length} aziende hanno un'email raccolta ma nessun contatto Info: selezionale e premi «✉ Cerca info» (se un Info l'avevi cancellato apposta, svuota anche l'email raccolta)`,
           raccolteOrfane.slice(0,10).map(a => `   · ${a.nome||"?"} — ${a.email_generica}`));
       }
 
@@ -6042,7 +6108,7 @@ function App() {
           if (u.senza_indirizzo)   scarti.push(`${u.senza_indirizzo} siti senza indirizzo pubblicato`);
           if (u.senza_sito)        scarti.push(`${u.senza_sito} senza sito`);
           if (u.non_raggiungibili) scarti.push(`${u.non_raggiungibili} siti non raggiungibili`);
-          if (u.gia_presenti)      scarti.push(`${u.gia_presenti} già con un contatto`);
+          if (u.gia_presenti)      scarti.push(`${u.gia_presenti} avevano già un Info`);
           // Due scarti che NON sono errori e vanno detti lo stesso: un filtro
           // che lavora in silenzio non si puo' sorvegliare.
           if (u.scartate_dal_filtro) scarti.push(`${u.scartate_dal_filtro} scartate dai filtri (PEC, segnaposto)`);
@@ -6075,6 +6141,66 @@ function App() {
       } catch(e) { /* l'agente puo' riavviarsi: si riprova al giro dopo */ }
     }, 5000);
   }, [pushLog, refertoAutomatico]);
+
+  // ── L'Info dopo ogni classificazione — 3/12/2026 ──────────────────────────
+  // La regola su CHI entra e' `daCercareInfo`, fuori dal componente. Qui si
+  // legge il lotto appena lavorato dal SERVER (si decide, quindi non si usa
+  // quello che c'e' in memoria), si chiama lo stesso endpoint del tasto e si
+  // segue con lo stesso sondaggio: stessi filtri PEC/segnaposto, stessi
+  // conteggi, stesso referto alla fine. Non manda niente a HubSpot o Lemlist:
+  // i contatti finiscono in Leads come pronti, e l'invio resta di Alberto.
+  //
+  // Si passano all'agente SOLO aziende con l'email gia' raccolta: il
+  // classificatore il sito l'ha appena letto cercando proprio quell'indirizzo,
+  // e rileggerlo in automatico sarebbe lavoro rifatto. Per chi non l'ha, resta
+  // il tasto «✉ Cerca info», che legge anche le pagine contatti.
+  //
+  // Se non puo' partire (agente gia' occupato da un «Cerca info», pausa,
+  // lettura fallita) lo DICE e lascia le aziende dove il referto le trova
+  // (voce 5, stessa regola): niente si perde in silenzio.
+  const infoAutomatiche = useCallback(async (filtro, motivo) => {
+    const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
+    const {url:sbUrl, key:sbKey} = getSbCreds();
+    if (!base || !sbUrl || !sbKey) return;
+    if (pausaTuttoRef.current) {
+      pushLog("warn", `⏸ Info dopo ${motivo}: in pausa, non avviata — le aziende restano nel referto (voce 5)`);
+      return;
+    }
+    let righe;
+    try {
+      const r = await fetch(`${sbUrl}/rest/v1/companies?select=id,nome,stato,email_generica,hs_contatti,contacts(tipo)&email_generica=not.is.null&${filtro}`,
+        {headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`}});
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      righe = await r.json();
+    } catch(e) {
+      pushLog("warn", `⚠ Info dopo ${motivo}: non ho potuto leggere le aziende (${e.message}) — restano nel referto (voce 5)`);
+      return;
+    }
+    const ids = (righe||[]).filter(daCercareInfo).map(a => a.id);
+    if (!ids.length) { pushLog("info", `✉ Info dopo ${motivo}: nessuna nuova (0)`); return; }
+    try {
+      const r = await fetch(`${base}/email-azienda/avvia`, {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({companyIds: ids})
+      });
+      const data = r.ok ? await r.json().catch(() => ({})) : {status:`HTTP ${r.status}`};
+      if (data.status !== "avviato") {
+        const perche = data.status === "già_in_corso" ? "la ricerca info è già in corso" : `l'agente ha risposto ${data.status}`;
+        pushLog("warn", `⚠ Info dopo ${motivo}: ${ids.length} da creare ma ${perche} — restano nel referto (voce 5)`);
+        return;
+      }
+      pushLog("ok", `▶ Info dopo ${motivo}: avviata su ${ids.length} aziend${ids.length===1?"a":"e"} (nessun invio)`);
+      segnaAttivita("info", `✉ Info dopo ${motivo}: ${ids.length} aziend${ids.length===1?"a":"e"}`);
+      avviaPollingEmailAziendali(base);
+    } catch(e) {
+      pushLog("warn", `⚠ Info dopo ${motivo}: agente non raggiungibile (${e.message}) — restano nel referto (voce 5)`);
+    }
+  }, [sbSettings, getSbCreds, pushLog, avviaPollingEmailAziendali]);
+  // Il sondaggio della classificazione e' un useEffect scritto prima: lo
+  // chiama attraverso un ref, cosi' non si allungano le sue dipendenze e non
+  // si ricrea l'intervallo a ogni cambio di impostazioni.
+  const infoAutomaticheRef = React.useRef(null);
+  infoAutomaticheRef.current = infoAutomatiche;
 
   // Sincronizza su HubSpot le aziende selezionate. Il modulo 212 dello scenario
   // accetta companyIds espliciti e in quel caso ignora il filtro per stato:
@@ -6174,8 +6300,12 @@ function App() {
     const rias = riassuntoIcebreaker(ultimo);
     if (rias) pushLog(rias.livello, rias.testo);
     else pushLog("warn", "⚠ ✍ Icebreaker: l'agente non ha mai mostrato il giro — controlla /classifica/stato");
+    // Anche questo giro rilegge il sito e, come il classificatore, raccoglie
+    // l'email se manca (cosi' sono arrivate quelle di DB TOSCANA e TECNIMP il
+    // 25/11): stesse aziende, stessa regola.
+    if (ultimo) await infoAutomatiche(`id=in.(${ids.join(",")})`, "l'icebreaker");
     await openImportDati(runStart);
-  }, [importSelected, sbSettings, customConfirm, pushLog, showToast, runStart, stopClassificatoreForzato]);
+  }, [importSelected, sbSettings, customConfirm, pushLog, showToast, runStart, stopClassificatoreForzato, infoAutomatiche]);
 
   const rilanciClassificatoreSelezionate = useCallback(async () => {
     if (importSelected.size === 0) { showToast("⚠ Nessuna azienda selezionata"); return; }
@@ -7734,7 +7864,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.24</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.25</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
