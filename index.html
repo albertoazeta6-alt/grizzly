@@ -946,6 +946,73 @@ const STATI_CHE_LA_REVISIONE_SBLOCCA = ["attesa_revisione","nuovo"];
 const statoDopoRevisione = (riga, nuovo) =>
   STATI_CHE_LA_REVISIONE_SBLOCCA.includes(riga && riga.stato) ? {stato: nuovo} : {};
 
+// PROFILI PERSONALI AL POSTO DELLA PAGINA AZIENDALE — 3/12/2026.
+//
+// Alberto: molti piccoli impiantisti su LinkedIn non hanno la pagina
+// aziendale, usano il profilo del titolare. «Una nuova coda dove a mano
+// gestiamo questi contatti: un piccolo intervento a mano che genera nuove
+// opportunita'». Qualsiasi persona va bene, non solo il titolare.
+// Il dato c'e' gia': lo scenario Make 1 salva SEMPRE il risultato di Phantom in
+// `linkedin_url_pb` (modulo 128), profili personali compresi; l'agente li
+// scarta solo come PAGINA aziendale. Al 3/12: 42 aziende, tutte da Phantom del
+// 23-24/09. Quante passano la regola qui sotto: vedi test_profili_personali.js.
+// Nessuno stato nuovo: la coda e' fatta da questa regola e da un timbro,
+// `companies.profilo_personale_visto_il` (v35). Una colonna non la conosce
+// nessun altro sistema; uno stato andrebbe creato in cinque posti.
+const PROFILO_PERSONALE = /linkedin\.com\/(in|pub)\//i;
+// Se l'azienda ha gia' una pagina /company/ vera, il profilo personale non
+// serve: la strada e' lo Scraper. Trovato sui dati veri il 3/12, prima di
+// scrivere il collaudo: 8 delle 43 (FCP IMPIANTI, REFTECO, DIPRAN, BHT, I.M.V.
+// PRESSE…) hanno la pagina aziendale in `linkedin_url` e un profilo /in/ solo
+// fra i candidati di Phantom. Sarebbero entrate in coda per sbaglio.
+const profiloPersonaleDi = az => {
+  if (/linkedin\.com\/company\//i.test((az && az.linkedin_url) || "")) return null;
+  return [az && az.linkedin_url, az && az.linkedin_url_pb]
+    .map(u => (u || "").trim()).find(u => PROFILO_PERSONALE.test(u)) || null;
+};
+// Stati in cui l'azienda e' fuori da tutto: non si riapre da qui.
+const STATI_FUORI_DAI_PROFILI = ["esclusa","nogo","dati_insufficienti","hubspot_errore"];
+// HubSpot e' la legge: stessa regola delle «Pronte per lo Scraper» (12/11).
+// Su HubSpot nessuno, oppure solo i generici che gli abbiamo dato noi; e
+// nessuna persona nostra. `hs_contatti` NULL = «non si sa»: fuori.
+const inCodaProfiloPersonale = (az, personeNostre, contattiNostri) => {
+  if (!profiloPersonaleDi(az)) return false;
+  if (az.profilo_personale_visto_il) return false;
+  if (STATI_FUORI_DAI_PROFILI.includes(az.stato)) return false;
+  if (az.hs_lifecyclestage !== "lead") return false;
+  if (personeNostre > 0) return false;
+  if (az.hs_contatti === null || az.hs_contatti === undefined) return false;
+  const suHubspot = Number(az.hs_contatti);
+  return suHubspot === 0 || (contattiNostri > 0 && suHubspot <= contattiNostri);
+};
+// Creato il contatto, l'azienda «va avanti» come se lo Scraper avesse trovato
+// qualcuno — ma solo da stati di attesa o di vicolo cieco. `hubspot_sync`,
+// `linkedin_upd`, `classificata` sono di passaggio verso Make o Phantom:
+// toccarli interferirebbe con quei giri, quindi lo stato resta.
+const STATI_CHE_IL_PROFILO_SBLOCCA = ["linkedin_ok","url_ambigua","ricerca_esaurita","nessuno_trovato","linkedin_ko"];
+const statoDopoProfilo = az =>
+  STATI_CHE_IL_PROFILO_SBLOCCA.includes(az && az.stato) ? {stato: "contatti_trovati"} : {};
+// Un SUGGERIMENTO di nome dall'indirizzo del profilo, da controllare sul
+// profilo vero. Solo se l'indirizzo e' fatto di due o tre parole che non sono
+// della ditta: «roberto-leto-81a677163» → Roberto Leto; «ascensori-luciano-
+// pastore-srl-146025183» → niente, e' un profilo intestato alla ditta.
+const PAROLE_DITTA = /^(srl|srls|spa|snc|sas|s|r|l|ascensori|impianti|impianto|elettrica|elettrici|service|services|group|gruppo|italia|lift|meccanica|ditta|societa|company|antincendio|termoidraulica|tecnica|costruzioni)$/;
+const nomeDalProfilo = url => {
+  const m = /linkedin\.com\/(?:in|pub)\/([^/?#]+)/i.exec(url || "");
+  if (!m) return null;
+  let parti;
+  try { parti = decodeURIComponent(m[1]).toLowerCase().split(/[-_]+/); } catch { return null; }
+  parti = parti.filter(x => x && !/\d/.test(x));
+  if (parti.length < 2 || parti.length > 3) return null;
+  if (parti.some(x => PAROLE_DITTA.test(x) || !/^[a-zà-ü']+$/.test(x))) return null;
+  const maiusc = x => x.charAt(0).toUpperCase() + x.slice(1);
+  return {nome: maiusc(parti[0]), cognome: parti.slice(1).map(maiusc).join(" ")};
+};
+const pulisciProfilo = url => {
+  const u = (url || "").trim().split(/[?#]/)[0].replace(/\/+$/, "");
+  return /^https?:\/\//i.test(u) ? u.replace(/^http:/i, "https:") : "https://" + u;
+};
+
 const ricercaSito = (az) => {
   const pezzi = [az?.nome, az?.citta, az?.partita_iva]
     .map(x => String(x ?? "").trim()).filter(Boolean);
@@ -1357,6 +1424,10 @@ function App() {
   const [reviewDebugMode, setReviewDebugMode] = useState(false);
   const [reviewBlobUrl, setReviewBlobUrl] = useState(null);
   const [codeSubTab, setCodeSubTab] = useState('siti_mancanti');
+  // Coda «Profili personali» (3/12/2026). loaded=false = non ancora letta:
+  // il badge dice «…», non zero.
+  const [profiliCoda, setProfiliCoda] = useState({rows:[], loaded:false, loading:false, errore:null});
+  const [profiliEdit, setProfiliEdit] = useState({});
   // Azienda che l'utente ha chiesto di aprire nel Review Tool cliccando
   // «url_ambigua» in Ricerca Aziende. Non basta cambiare scheda: l'iframe
   // deve prima caricare le righe, quindi la richiesta resta in attesa qui
@@ -2119,6 +2190,93 @@ function App() {
       if (b.length < BATCH) return righe;
       offset += BATCH;
     }
+  };
+
+  // ── Profili personali: la coda (3/12/2026) ────────────────────────────
+  // Si leggono solo le aziende col profilo, gia' filtrate lato server (al 3/12
+  // sono 43 righe): poche, e ogni contatto pesa solo il suo `tipo`. La regola
+  // vera e' `inCodaProfiloPersonale`, la stessa che esegue il collaudo.
+  const caricaProfiliPersonali = async () => {
+    const {url,key} = getSbCreds(); if (!url || !key) return;
+    const h = {apikey:key, Authorization:`Bearer ${sbBearer()}`};
+    setProfiliCoda(s => ({...s, loading:true}));
+    try {
+      const filtro = "or=(linkedin_url.ilike.*linkedin.com/in/*,linkedin_url.ilike.*linkedin.com/pub/*,"
+                   + "linkedin_url_pb.ilike.*linkedin.com/in/*,linkedin_url_pb.ilike.*linkedin.com/pub/*)";
+      const r = await fetch(`${url}/rest/v1/companies?${filtro}&profilo_personale_visto_il=is.null`
+        + `&select=id,nome,stato,sito_web,citta,linkedin_url,linkedin_url_pb,hs_lifecyclestage,hs_contatti,profilo_personale_visto_il,contacts(tipo)`
+        + `&order=nome.asc&limit=1000`, {headers:h});
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const righe = await r.json();
+      const inCoda = righe.filter(az => {
+        const c = az.contacts || [];
+        return inCodaProfiloPersonale(az, c.filter(x => x.tipo === "persona").length, c.length);
+      });
+      setProfiliCoda({rows:inCoda, loaded:true, loading:false, errore:null});
+    } catch (e) {
+      // Tre esiti: «non ho potuto leggere» non e' «zero in coda».
+      setProfiliCoda(s => ({...s, loading:false, errore:e.message}));
+    }
+  };
+  useEffect(() => { if (sbReady) caricaProfiliPersonali(); }, [sbReady]);
+  useEffect(() => {
+    if (tab === "revisione" && codeSubTab === "profili" && !profiliCoda.loading) caricaProfiliPersonali();
+  }, [tab, codeSubTab]);
+
+  const _profiloPatchAzienda = async (az, extra) => {
+    const {url,key} = getSbCreds();
+    const r = await fetch(`${url}/rest/v1/companies?id=eq.${az.id}`, {
+      method:"PATCH",
+      headers:{apikey:key, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=minimal"},
+      body: JSON.stringify({profilo_personale_visto_il:new Date().toISOString(), aggiornato_il:new Date().toISOString(), ...extra}),
+    });
+    return r.ok || r.status === 204;
+  };
+  const togliDaiProfili = id => {
+    setProfiliCoda(s => ({...s, rows:s.rows.filter(x => x.id !== id)}));
+    setProfiliEdit(s => { const n = {...s}; delete n[id]; return n; });
+  };
+
+  // «Crea contatto»: una persona in `trovato`, come la scriverebbe lo Scraper.
+  // Da li' la ricerca email e l'invio sono quelli di sempre: nessuna strada
+  // nuova verso HubSpot o Lemlist, che restano decisione di Alberto.
+  const creaContattoDaProfilo = async (az) => {
+    const e = profiliEdit[az.id] || {};
+    const sugg = nomeDalProfilo(profiloPersonaleDi(az)) || {};
+    const nome    = (e.nome    ?? sugg.nome    ?? "").trim();
+    const cognome = (e.cognome ?? sugg.cognome ?? "").trim();
+    const ruolo   = (e.ruolo   ?? "").trim();
+    // Nome e cognome servono ai fornitori dell'email. Non si inventano.
+    if (!nome || !cognome) { showToast("⚠ Scrivi nome e cognome, letti dal profilo"); return; }
+    const {url,key} = getSbCreds();
+    const profilo = pulisciProfilo(profiloPersonaleDi(az));
+    const r = await fetch(`${url}/rest/v1/contacts`, {
+      method:"POST",
+      headers:{apikey:key, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=minimal"},
+      body: JSON.stringify({company_id:az.id, tipo:"persona", stato:"trovato", nome, cognome,
+                            nome_completo:`${nome} ${cognome}`, ruolo:ruolo || null, linkedin_url:profilo}),
+    });
+    if (!r.ok && r.status !== 201) {
+      // 409: quel profilo e' gia' un contatto (vincolo unico su linkedin_url).
+      const motivo = r.status === 409 ? "questo profilo è già un contatto in archivio" : `errore ${r.status}`;
+      showToast(`⚠ Contatto non creato: ${motivo}`);
+      pushLog("warn", `👤 ${az.nome}: contatto non creato dal profilo personale — ${motivo}`);
+      return;
+    }
+    const ok = await _profiloPatchAzienda(az, statoDopoProfilo(az));
+    togliDaiProfili(az.id);
+    const avanti = statoDopoProfilo(az).stato;
+    pushLog(ok ? "ok" : "warn",
+      `👤 ${az.nome}: creato ${nome} ${cognome} dal profilo personale, in «trovato»`
+      + (avanti ? ` — azienda in «contatti trovati»` : ` — stato «${az.stato}» invariato`)
+      + (ok ? "" : ". ATTENZIONE: timbro sull'azienda non scritto; il contatto c'è"));
+    showToast(`✓ ${nome} ${cognome} creato: prosegue come un contatto trovato dallo Scraper`);
+  };
+  const scartaProfilo = async (az) => {
+    const ok = await _profiloPatchAzienda(az, {});
+    if (!ok) { showToast("⚠ Errore: profilo non scartato"); return; }
+    togliDaiProfili(az.id);
+    pushLog("info", `👤 ${az.nome}: profilo personale scartato, esce dalla coda`);
   };
 
   // ── Classificazione review: carica quando si apre il sub-tab ─────────────
@@ -7446,13 +7604,13 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.18</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.19</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
             </button>
             {[
-              {key:"revisione",label:"Code",icon:"📋",badge:(codeQueue.urlAmbigue?.length||0)+(codeQueue.siti?.length||0)+(classifReview.loaded?classifReview.rows.filter(daDecidere).length:(queueCounts.classifDaRevedere||0))},
+              {key:"revisione",label:"Code",icon:"📋",badge:(codeQueue.urlAmbigue?.length||0)+(codeQueue.siti?.length||0)+(profiliCoda.rows.length)+(classifReview.loaded?classifReview.rows.filter(daDecidere).length:(queueCounts.classifDaRevedere||0))},
               {key:"classificatore",label:"Classificatore",icon:"🏷",badge:0},
               {key:"database",label:"CRM",icon:"🗄",badge:0},
               {key:"impostazioni",label:"Impostazioni",icon:"⚙",badge:0}
@@ -8948,6 +9106,17 @@ function App() {
                                       </button>
                                     : (g.id!=="macchina" || totGruppo>0) && <span style={{fontSize:9,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",color:g.id==="te"?"#c4b5fd":"#64748b"}}>{g.titolo}</span>}
                                   {!chiuso && chip.map(x=><React.Fragment key={x.k}>{pill(x)}</React.Fragment>)}
+                                  {/* Non e' uno stato: e' la coda dei profili personali
+                                      (3/12/2026). Porta al tab Code; il numero si vede
+                                      sempre, «…» finche' non e' stato letto. */}
+                                  {g.id==="te" && (
+                                    <button onClick={()=>{setTab("revisione");setCodeSubTab("profili");}}
+                                      title="Aziende senza pagina aziendale su LinkedIn ma col profilo di una persona: si crea il contatto a mano. Apre il tab Code."
+                                      style={{display:"flex",alignItems:"center",gap:5,padding:"3px 9px",borderRadius:5,border:"1px solid rgba(148,163,184,0.2)",background:"transparent",color:"#64748b",cursor:"pointer",fontSize:10}}>
+                                      <span>👤 Profili personali</span>
+                                      <span style={{fontSize:9,fontWeight:700,background:"rgba(148,163,184,0.15)",borderRadius:3,padding:"0 4px"}}>{profiliCoda.loaded?profiliCoda.rows.length:"…"}</span>
+                                    </button>
+                                  )}
                                   {g.id==="macchina" && (<>
                                     {/* v5.23 — risponde alla domanda «quali mando al Phantom?».
                                         Accende da solo tutte le run: le pronte stanno sparse,
@@ -10149,6 +10318,7 @@ function App() {
                   {key:"siti_mancanti", icon:"🌐", label:"Siti Mancanti", badge:codeQueue.siti?.length||0},
                   {key:"classificazione", icon:"🏷", label:"Classificazioni", badge:classifReview.loaded?classifReview.rows.filter(daDecidere).length:(queueCounts.classifDaRevedere||0)},
                   {key:"url_ambigui", icon:"🔗", label:"URL Ambigui", badge:codeQueue.urlAmbigue?.length||0},
+                  {key:"profili", icon:"👤", label:"Profili personali", badge:profiliCoda.rows.length},
                 ].map(st=>{
                   const active = codeSubTab===st.key;
                   return (
@@ -10165,7 +10335,47 @@ function App() {
               </div>
 
               {/* ── URL AMBIGUI ── */}
-              {/* ── URL AMBIGUI ── */}
+              {/* ── PROFILI PERSONALI (3/12/2026) ── */}
+              {codeSubTab==='profili'&&(
+                <div style={{flex:1,minHeight:0,overflowY:"auto",padding:"12px 16px"}}>
+                  <div style={{fontSize:11,color:C.muted,lineHeight:1.6,marginBottom:12,maxWidth:900}}>
+                    Aziende che su LinkedIn non hanno la pagina aziendale: c'è il profilo di una persona.
+                    Apri il profilo, scrivi <b>nome</b>, <b>cognome</b> e ruolo come li leggi lì, e premi <b>Crea contatto</b>:
+                    nasce una persona in «trovato», e da lì ricerca email e invio vanno come sempre.
+                    Se il profilo è intestato alla ditta e il nome vero non si trova, <b>Scarta</b>.
+                  </div>
+                  {profiliCoda.errore&&<div style={{padding:12,color:C.red,fontSize:12}}>⚠ Coda non letta ({profiliCoda.errore}): il numero non è affidabile. <button onClick={caricaProfiliPersonali} style={{...BTN.base,...BTN.grigio,padding:"2px 8px",fontSize:10}}>Riprova</button></div>}
+                  {!profiliCoda.loaded&&!profiliCoda.errore&&<div style={{padding:24,textAlign:"center",color:C.muted,fontSize:12}}>Caricamento…</div>}
+                  {profiliCoda.loaded&&profiliCoda.rows.length===0&&<div style={{padding:24,textAlign:"center",color:C.green,fontSize:12}}>✓ Nessun profilo personale da guardare</div>}
+                  {profiliCoda.rows.map(az=>{
+                    const profilo = profiloPersonaleDi(az);
+                    const sugg = nomeDalProfilo(profilo) || {};
+                    const e = profiliEdit[az.id] || {};
+                    const val = k => e[k] ?? (k==="ruolo" ? "" : (sugg[k] || ""));
+                    const set = (k,v) => setProfiliEdit(s=>({...s,[az.id]:{...s[az.id],[k]:v}}));
+                    const inp = {padding:"4px 7px",fontSize:11,borderRadius:4,border:`1px solid ${C.border}`,background:C.bg,color:C.text,width:120};
+                    return (
+                      <div key={az.id} style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",padding:"8px 10px",borderBottom:`1px solid ${C.border}`}}>
+                        <div style={{width:230,minWidth:230}}>
+                          <div style={{fontSize:12,fontWeight:600,color:C.textHi,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}} title={az.nome}>{az.nome}</div>
+                          <div style={{fontSize:10,color:C.muted}}>{az.stato}{az.sito_web?` · ${az.sito_web}`:""}</div>
+                        </div>
+                        <a href={pulisciProfilo(profilo)} target="_blank" rel="noopener noreferrer"
+                          title={profilo} style={{fontSize:11,color:C.accent,width:110}}>↗ Apri profilo</a>
+                        <input style={inp} placeholder="Nome" value={val("nome")} onChange={ev=>set("nome",ev.target.value)}/>
+                        <input style={inp} placeholder="Cognome" value={val("cognome")} onChange={ev=>set("cognome",ev.target.value)}/>
+                        <input style={{...inp,width:160}} placeholder="Ruolo (facoltativo)" value={val("ruolo")} onChange={ev=>set("ruolo",ev.target.value)}/>
+                        {sugg.nome&&e.nome===undefined&&e.cognome===undefined&&<span style={{fontSize:9,color:C.muted}} title="Ricavato dall'indirizzo del profilo: controllalo sul profilo vero">dal link, da controllare</span>}
+                        <button onClick={()=>creaContattoDaProfilo(az)} style={{...BTN.base,...BTN.blu,padding:"4px 10px",fontSize:10}}
+                          title="Crea una persona in «trovato» con questo profilo. Non manda niente: l'invio resta quello di sempre">👤 Crea contatto</button>
+                        <button onClick={()=>scartaProfilo(az)} style={{...BTN.base,...BTN.blu,padding:"4px 10px",fontSize:10}}
+                          title="Il profilo non serve (per esempio intestato alla ditta, senza un nome): l'azienda esce dalla coda">✕ Scarta</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {codeSubTab==='url_ambigui'&&(
                 <div style={{flex:1,minHeight:0,display:"flex",flexDirection:"column"}}>
                   {!sbReady&&<div style={{padding:24,textAlign:"center",color:C.muted,fontSize:12}}>⚡ Configura Supabase in Impostazioni</div>}
