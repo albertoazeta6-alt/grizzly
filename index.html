@@ -1011,6 +1011,17 @@ const nomeDalProfilo = url => {
   const maiusc = x => x.charAt(0).toUpperCase() + x.slice(1);
   return {nome: maiusc(parti[0]), cognome: parti.slice(1).map(maiusc).join(" ")};
 };
+// IL PROFILO DELLA DITTA — 3/12/2026 sera. Nome «Info» e niente cognome:
+// e' il segnale che Alberto usa su Lemlist (filtra sul nome: Info → email
+// generiche). Lo scrive il tasto «🏢 Info», non la tastiera. Per questi contatti la ricerca email non si fa: i fornitori
+// cercano una PERSONA per nome, e con «Info» possono solo consumare crediti
+// (le otto «Info .» del 3/12 sono finite tutte in «email non trovata").
+// Nascono gia' in `email_non_trovata` — pronti per l'invio, che resta una
+// decisione di Alberto — ma con `email_cercata = false`: «non cercata» resta
+// distinguibile da «cercata e non trovata». Tre esiti, non due.
+const NOME_DITTA = "Info";
+const statoContattoDaProfilo = diDitta =>
+  diDitta ? {stato: "email_non_trovata", email_cercata: false} : {stato: "trovato"};
 const pulisciProfilo = url => {
   const u = (url || "").trim().split(/[?#]/)[0].replace(/\/+$/, "");
   return /^https?:\/\//i.test(u) ? u.replace(/^http:/i, "https:") : "https://" + u;
@@ -2306,21 +2317,33 @@ function App() {
   // «Crea contatto»: una persona in `trovato`, come la scriverebbe lo Scraper.
   // Da li' la ricerca email e l'invio sono quelli di sempre: nessuna strada
   // nuova verso HubSpot o Lemlist, che restano decisione di Alberto.
-  const creaContattoDaProfilo = async (az) => {
+  const creaContattoDaProfilo = async (az, comeDitta = false) => {
     const e = profiliEdit[az.id] || {};
     const sugg = nomeDalProfilo(profiloPersonaleDi(az)) || {};
-    const nome    = (e.nome    ?? sugg.nome    ?? "").trim();
-    const cognome = (e.cognome ?? sugg.cognome ?? "").trim();
+    const nome    = comeDitta ? NOME_DITTA : (e.nome    ?? sugg.nome    ?? "").trim();
+    const cognome = comeDitta ? ""         : (e.cognome ?? sugg.cognome ?? "").trim();
     const ruolo   = (e.ruolo   ?? "").trim();
-    // Nome e cognome servono ai fornitori dell'email. Non si inventano.
-    if (!nome || !cognome) { showToast("⚠ Scrivi nome e cognome, letti dal profilo"); return; }
+    // 3/12 sera, Alberto: «cognome facoltativo e nome Info, perché su
+    // Lemlist filtro proprio sul nome: se è Info mando email generiche». Per i
+    // profili intestati alla ditta (Pastore srl, Nuova PTM…) un nome di persona
+    // non c'e', e quel pomeriggio ne erano nati otto «Info .» e «Cotrako srl»:
+    // il punto messo solo per passare il controllo.
+    // Poi, la sera stessa: «nome e cognome obbligatori, più un tasto Info».
+    // Una scelta invece di una cosa da scrivere: un «info.» o un «INFO »
+    // battuto a mano finirebbe nella ricerca email a pagamento.
+    if (!comeDitta && (!nome || !cognome)) {
+      showToast("⚠ Scrivi nome e cognome letti dal profilo — se il profilo è della ditta, premi «🏢 Info»");
+      return;
+    }
+    const diDitta = comeDitta;
     const {url,key} = getSbCreds();
     const profilo = pulisciProfilo(profiloPersonaleDi(az));
     const r = await fetch(`${url}/rest/v1/contacts`, {
       method:"POST",
       headers:{apikey:key, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=minimal"},
-      body: JSON.stringify({company_id:az.id, tipo:"persona", stato:"trovato", nome, cognome,
-                            nome_completo:`${nome} ${cognome}`, ruolo:ruolo || null, linkedin_url:profilo}),
+      body: JSON.stringify({company_id:az.id, tipo:"persona", nome, cognome:cognome || null,
+                            nome_completo:[nome, cognome].filter(Boolean).join(" "), ruolo:ruolo || null, linkedin_url:profilo,
+                            ...statoContattoDaProfilo(diDitta)}),
     });
     if (!r.ok && r.status !== 201) {
       // 409: quel profilo e' gia' un contatto (vincolo unico su linkedin_url).
@@ -2333,10 +2356,12 @@ function App() {
     togliDaiProfili(az.id);
     const avanti = statoDopoProfilo(az).stato;
     pushLog(ok ? "ok" : "warn",
-      `👤 ${az.nome}: creato ${nome} ${cognome} dal profilo personale, in «trovato»`
+      `👤 ${az.nome}: creato ${[nome, cognome].filter(Boolean).join(" ")} dal profilo personale, `
+      + (diDitta ? "profilo della ditta: niente ricerca email, pronto per l'invio" : "in «trovato»")
       + (avanti ? ` — azienda in «contatti trovati»` : ` — stato «${az.stato}» invariato`)
       + (ok ? "" : ". ATTENZIONE: timbro sull'azienda non scritto; il contatto c'è"));
-    showToast(`✓ ${nome} ${cognome} creato: prosegue come un contatto trovato dallo Scraper`);
+    showToast(diDitta ? `✓ «${nome}» creato per ${az.nome}: niente ricerca email, si manda quando decidi tu`
+                      : `✓ ${[nome, cognome].filter(Boolean).join(" ")} creato: prosegue come un contatto trovato dallo Scraper`);
   };
   const scartaProfilo = async (az) => {
     const ok = await _profiloPatchAzienda(az, {});
@@ -7709,7 +7734,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.23</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.24</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -10462,7 +10487,8 @@ function App() {
                     Aziende che su LinkedIn non hanno la pagina aziendale: c'è il profilo di una persona.
                     Apri il profilo, scrivi <b>nome</b>, <b>cognome</b> e ruolo come li leggi lì, e premi <b>Crea contatto</b>:
                     nasce una persona in «trovato», e da lì ricerca email e invio vanno come sempre.
-                    Se il profilo è intestato alla ditta e il nome vero non si trova, <b>Scarta</b>.
+                    Se il profilo è intestato alla ditta premi <b>🏢 Info</b>: il contatto nasce col nome «Info», senza ricerca email,
+                    pronto per l'invio, e su Lemlist va con le email generiche. Se il profilo non serve, <b>Scarta</b>.
                   </div>
                   {profiliCoda.errore&&<div style={{padding:12,color:C.red,fontSize:12}}>⚠ Coda non letta ({profiliCoda.errore}): il numero non è affidabile. <button onClick={caricaProfiliPersonali} style={{...BTN.base,...BTN.grigio,padding:"2px 8px",fontSize:10}}>Riprova</button></div>}
                   {!profiliCoda.loaded&&!profiliCoda.errore&&<div style={{padding:24,textAlign:"center",color:C.muted,fontSize:12}}>Caricamento…</div>}
@@ -10482,12 +10508,14 @@ function App() {
                         </div>
                         <a href={pulisciProfilo(profilo)} target="_blank" rel="noopener noreferrer"
                           title={profilo} style={{fontSize:11,color:C.accent,width:110}}>↗ Apri profilo</a>
-                        <input style={inp} placeholder="Nome" value={val("nome")} onChange={ev=>set("nome",ev.target.value)}/>
-                        <input style={inp} placeholder="Cognome" value={val("cognome")} onChange={ev=>set("cognome",ev.target.value)}/>
+                        <input style={inp} placeholder="Nome" title="Il nome letto sul profilo" value={val("nome")} onChange={ev=>set("nome",ev.target.value)}/>
+                        <input style={inp} placeholder="Cognome" title="Il cognome letto sul profilo" value={val("cognome")} onChange={ev=>set("cognome",ev.target.value)}/>
                         <input style={{...inp,width:160}} placeholder="Ruolo (facoltativo)" value={val("ruolo")} onChange={ev=>set("ruolo",ev.target.value)}/>
                         {sugg.nome&&e.nome===undefined&&e.cognome===undefined&&<span style={{fontSize:9,color:C.muted}} title="Ricavato dall'indirizzo del profilo: controllalo sul profilo vero">dal link, da controllare</span>}
                         <button onClick={()=>creaContattoDaProfilo(az)} style={{...BTN.base,...BTN.blu,padding:"4px 10px",fontSize:10}}
                           title="Crea una persona in «trovato» con questo profilo. Non manda niente: l'invio resta quello di sempre">👤 Crea contatto</button>
+                        <button onClick={()=>creaContattoDaProfilo(az, true)} style={{...BTN.base,...BTN.blu,padding:"4px 10px",fontSize:10}}
+                          title="Il profilo è della ditta, non di una persona: crea il contatto con nome «Info» e cognome vuoto. Niente ricerca email: nasce pronto per l'invio, e su Lemlist va con le email generiche. Non manda niente da solo">🏢 Info</button>
                         <button onClick={()=>scartaProfilo(az)} style={{...BTN.base,...BTN.blu,padding:"4px 10px",fontSize:10}}
                           title="Il profilo non serve (per esempio intestato alla ditta, senza un nome): l'azienda esce dalla coda">✕ Scarta</button>
                       </div>
