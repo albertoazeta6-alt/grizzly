@@ -892,6 +892,14 @@ const BTN = {
 // una persona, e sono esattamente le tre code del tab Code: Siti Mancanti,
 // URL Ambigui, Classificazioni (la parte «da decidere», cioe' attesa_revisione).
 // Gli altri o vanno avanti da soli, o sono finiti.
+// 3/12 sera, Alberto: «LinkedIn ok» va fra le Finite. Su 1.148 lo Scraper ne
+// lavora 3 (823 hanno gente su HubSpot, 304 sono oltre lead, 14 senza pagina
+// /company/, 4 con persone nostre): in mezzo a «Aspettano la macchina» quel
+// 1.148 prometteva lavoro che non c'e'. Al suo posto, in mezzo, resta solo
+// «Pronte per lo Scraper», che e' la domanda operativa vera. Lo STATO non
+// cambia: chi torna «lead» o perde i contatti su HubSpot rientra fra le pronte
+// da solo. Gli stati di passaggio (nuovo, classificata, linkedin_upd) sono di
+// solito a zero: compaiono, col titolo «In corso», solo quando ce n'e'.
 // Uno stato che non sta in nessun gruppo finisce fra le «Finite»: un chip non
 // deve sparire perche' qualcuno ha aggiunto uno stato e dimenticato questo
 // elenco (uno stato nuovo va creato in CINQUE posti, e qui sarebbe il sesto).
@@ -899,12 +907,12 @@ const GRUPPI_STATI = [
   {id:"te",       titolo:"Aspettano te",
    spiega:"Ferme finché una persona non decide. Sono le code del tab Code.",
    stati:["attesa_revisione","sito_mancante","url_ambigua"]},
-  {id:"macchina", titolo:"Aspettano la macchina",
-   spiega:"Vanno avanti da sole: classificatore, Phantom, sincronizzazione HubSpot, Scraper.",
-   stati:["nuovo","classificata","linkedin_upd","linkedin_ok"]},
+  {id:"macchina", titolo:"In corso",
+   spiega:"Di passaggio: le sta lavorando la macchina (classificatore, Phantom, sincronizzazione HubSpot).",
+   stati:["nuovo","classificata","linkedin_upd"]},
   {id:"finite",   titolo:"Finite",
    spiega:"Lavorate: con un esito o in un vicolo cieco. Non c'è niente da fare.",
-   stati:["contatti_trovati","nessuno_trovato","linkedin_ko","dati_insufficienti","ricerca_esaurita","hubspot_errore"]},
+   stati:["linkedin_ok","contatti_trovati","nessuno_trovato","linkedin_ko","dati_insufficienti","ricerca_esaurita","hubspot_errore"]},
 ];
 const gruppoDiStato = (k) =>
   (GRUPPI_STATI.find(g => g.stati.includes(k)) || GRUPPI_STATI[GRUPPI_STATI.length - 1]).id;
@@ -7438,7 +7446,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.17</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.18</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -8855,7 +8863,7 @@ function App() {
                           // e' se HubSpot l'ha gia' ricevuto. Verificato sul
                           // blueprint dello scenario 1 il 22/10/2026.
                           {k:"linkedin_ok",      label:"LinkedIn ok",        col:"#10b981",
-                           desc:"Pagina LinkedIn decisa E già sincronizzata su HubSpot. È lo stato da cui parte lo scraper dei contatti."},
+                           desc:"Pagina LinkedIn decisa E già sincronizzata su HubSpot. Lo Scraper lavora solo quelle in «Pronte per lo Scraper»: le altre su HubSpot hanno già gente o sono oltre «lead», e restano qui."},
                           {k:"linkedin_upd",     label:"LinkedIn da sincronizzare", col:"#38bdf8",
                            desc:"Pagina LinkedIn decisa, ma non ancora arrivata su HubSpot: ci va al prossimo giro di sincronizzazione, e poi diventa «LinkedIn ok». Può averla scelta verify() da sola o una persona nello strumento di revisione — questo stato NON distingue i due casi."},
                           {k:"linkedin_ko",      label:"LinkedIn KO",        col:"#f87171",
@@ -8938,7 +8946,7 @@ function App() {
                                         style={{fontSize:9,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",color:"#64748b",background:"transparent",border:"none",cursor:"pointer",padding:"0 2px"}}>
                                         {chiuso?"▸":"▾"} {g.titolo} <span style={{fontWeight:400}}>({totGruppo})</span>
                                       </button>
-                                    : <span style={{fontSize:9,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",color:g.id==="te"?"#c4b5fd":"#64748b"}}>{g.titolo}</span>}
+                                    : (g.id!=="macchina" || totGruppo>0) && <span style={{fontSize:9,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",color:g.id==="te"?"#c4b5fd":"#64748b"}}>{g.titolo}</span>}
                                   {!chiuso && chip.map(x=><React.Fragment key={x.k}>{pill(x)}</React.Fragment>)}
                                   {g.id==="macchina" && (<>
                                     {/* v5.23 — risponde alla domanda «quali mando al Phantom?».
