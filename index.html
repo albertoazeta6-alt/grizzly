@@ -2284,8 +2284,13 @@ function App() {
   // Quante righe di log si DISEGNANO. La memoria le tiene tutte: questo e'
   // solo il limite della vista, ed e' dichiarato a schermo quando scatta.
   const LOG_VISIBILI = 300;
+  // `gia_su_hubspot_il` — v6.26, 3/12/2026. Lo scenario 3 ha trovato l'email
+  // GIA' su un contatto HubSpot e non ha toccato niente (vedi la migrazione
+  // v36: Info Nicolis, Info Meggiolaro, Info Masini). Quel contatto non e'
+  // «inviato», ma non e' nemmeno pronto: rimandarlo rifarebbe lo stesso giro
+  // a vuoto. Esce di qui, e quindi dal contatore e da «manda tutti».
   const CONTATTI_PRONTI =
-    "stato=not.in.(inviato,scartato,invio_errore)&or=(email.neq.,stato.eq.email_non_trovata)";
+    "stato=not.in.(inviato,scartato,invio_errore)&or=(email.neq.,stato.eq.email_non_trovata)&gia_su_hubspot_il=is.null";
   const caricaClassificazioni = async (url, h) => {
     const BATCH = 1000;
     let righe = [], offset = 0;
@@ -4884,7 +4889,7 @@ function App() {
   // Il resto serve solo a far vedere le cose a schermo, e lo completa
   // `completaAnagrafica` qui sotto. Al massimo si vede un trattino; non si
   // sbaglia una decisione.
-  const CONTATTI_SELECT = "id,nome_completo,ruolo,ruolo_descrizione,linkedin_url,email,stato,tipo,email_origine,company_id,datore_verificato_il,arretrato_accettato_il,companies(hs_lifecyclestage)";
+  const CONTATTI_SELECT = "id,nome_completo,ruolo,ruolo_descrizione,linkedin_url,email,stato,tipo,email_origine,company_id,datore_verificato_il,arretrato_accettato_il,gia_su_hubspot_il,hubspot_contact_id,companies(hs_lifecyclestage)";
   // v5.48 — `invio_errore` E' NELL'ELENCO, e deve restarci.
   //
   // Fino alla v5.47 non c'era: quei contatti non venivano nemmeno scaricati e
@@ -6883,6 +6888,14 @@ function App() {
       const rigaDi  = id => (contattiRun.rows.find(r => r.id === id) || {});
       const statoDi = id => rigaDi(id).stato;
       const giaInviati = [...contattiSelected].filter(id => statoDi(id) === "inviato");
+      // v6.26 — l'email era gia' di un contatto HubSpot: lo scenario 3 non la
+      // tocca e non la manda in campagna. Selezionarla e rimandarla farebbe
+      // solo un giro a vuoto: si esclude qui e si dice. Decisione di Alberto
+      // del 3/12: «non toccare, non inviare».
+      const giaSuHubspot = [...contattiSelected].filter(id => !giaInviati.includes(id) && rigaDi(id).gia_su_hubspot_il);
+      if (giaSuHubspot.length) {
+        pushLog("warn", `⬡ ${giaSuHubspot.length} contatt${giaSuHubspot.length===1?"o escluso: la sua email è":"i esclusi: la loro email è"} già di un contatto HubSpot (non si tocca, non si invia)`);
+      }
 
       // Senza la ricerca email alle spalle, un contatto non puo' essere
       // processato dallo scenario 3: il router del modulo 268 smista su due
@@ -6913,10 +6926,10 @@ function App() {
         return !!r.email || r.stato === "email_non_trovata";
       };
       const nonCercati = [...contattiSelected].filter(id =>
-        !giaInviati.includes(id) && !inviabile(id));
+        !giaInviati.includes(id) && !giaSuHubspot.includes(id) && !inviabile(id));
 
       contactIds = [...contattiSelected].filter(id =>
-        !giaInviati.includes(id) && !nonCercati.includes(id));
+        !giaInviati.includes(id) && !giaSuHubspot.includes(id) && !nonCercati.includes(id));
 
       if (giaInviati.length) {
         pushLog("warn", `⬡ ${giaInviati.length} contatt${giaInviati.length===1?"o gia' inviato escluso":"i gia' inviati esclusi"} dall'invio`);
@@ -7864,7 +7877,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.25</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.26</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -9156,6 +9169,18 @@ function App() {
                                                       border:`1px solid ${ct.email_origine==="presunto"?"rgba(251,191,36,0.3)":"rgba(6,182,212,0.3)"}`}}>
                                                     {ct.email_origine==="presunto"?"info@ presunto":"info@"}
                                                   </span>
+                                                )}
+                                                {/* v6.26 — l'email e' gia' di un contatto HubSpot: lo
+                                                    scenario 3 non l'ha toccato e non l'ha mandato in
+                                                    campagna. Il segno porta a quel contatto. */}
+                                                {ct.gia_su_hubspot_il&&(
+                                                  <a href={ct.hubspot_contact_id?`https://app-eu1.hubspot.com/contacts/145447510/record/0-1/${ct.hubspot_contact_id}`:undefined}
+                                                    target="_blank" rel="noopener noreferrer" onClick={e=>e.stopPropagation()}
+                                                    title="Questa email è già di un contatto HubSpot: non è stato toccato né mandato in campagna. Apri il contatto su HubSpot."
+                                                    style={{flexShrink:0,fontSize:8,fontWeight:700,padding:"1px 5px",borderRadius:3,whiteSpace:"nowrap",textDecoration:"none",
+                                                      color:"#ff7a59",background:"rgba(255,122,89,0.12)",border:"1px solid rgba(255,122,89,0.3)"}}>
+                                                    già su HubSpot
+                                                  </a>
                                                 )}
                                               </div>
                                             </td>
