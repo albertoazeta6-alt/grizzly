@@ -928,6 +928,19 @@ const gruppoDiStato = (k) =>
 // NB il settore conta per le campagne (campo `industry` di HubSpot): non e'
 // vero che «non instrada niente» — l'ho detto io e il registro mi smentiva.
 const daDecidere = r => r.stato === "attesa_revisione";
+// «ALTRO» CONFERMATO A MANO ESCE DALLA CODA — 11/12/2026, v6.27.
+// Fino alla v6.26 la regola diceva solo «settore = Altro → da rivedere»: chi
+// confermava «Altro» con ✓ Salva vedeva sparire la riga, e al ricaricamento
+// tornava (difetto aperto dal 03/12). Un avviso che non si puo' spegnere dopo
+// due o tre volte non si guarda piu'. Il timbro e' `settore_confermato_il`
+// (v38), lo scrive SOLO ✓ Salva — una persona che ha guardato — e sta DENTRO
+// la regola, non accanto. Non si usa `semaforo_verifica = '✓'`: lo scrive
+// anche l'agente quando la verifica automatica e' d'accordo, e «Altro»
+// confermato da una macchina e' proprio il caso da ripassare.
+const daRivedere = r =>
+  r.settore_confidenza === 'bassa' || r.settore_confidenza === 'media' ||
+  r.semaforo_verifica === '✗' || r.semaforo_verifica === '⚠' ||
+  (r.settore === 'Altro' && !r.settore_confermato_il);
 // In cima quelle con persone: un settore vero le puo' mandare in campagna.
 // In fondo i vicoli ciechi, dove anche un settore giusto non porta nessuno.
 const ORDINE_RIPASSO = ["contatti_trovati","linkedin_ok","linkedin_upd","classificata",
@@ -1579,10 +1592,7 @@ function App() {
   // risalgono a prima che quelle colonne esistessero. Il badge ne contava 296,
   // la lista 3.486. «Senza confidenza» non vuol dire «confidenza scarsa»: sono
   // lavorazioni di un'altra epoca, e stanno nella loro coda (classifMaiVerif).
-  const daRivedere = r =>
-    r.settore_confidenza === 'bassa' || r.settore_confidenza === 'media' ||
-    r.semaforo_verifica === '✗' || r.semaforo_verifica === '⚠' ||
-    r.settore === 'Altro';
+  // La regola `daRivedere` sta in alto, accanto a `daDecidere` (v6.27).
   // Il resto della coda: da rivedere, ma l'azienda non e' ferma (3/12/2026).
   const altroDaRipassare = r => !daDecidere(r) && daRivedere(r);
 
@@ -2185,7 +2195,7 @@ function App() {
   // aziende che la verifica indipendente non ha ancora toccato, quella forma
   // nascondeva 3.280 classificazioni su 4.303 — il contrario di cio' che
   // chiedeva. Le scartate vere, al 8 ottobre 2026, erano tre.
-  const CLASSIF_SELECT = "id,nome,stato,sito_web,citta,regione,fatturato,settore,settore_confidenza,settore_motivazione,icebreaker,semaforo_verifica,note_verifica,settore_suggerito";
+  const CLASSIF_SELECT = "id,nome,stato,sito_web,citta,regione,fatturato,settore,settore_confidenza,settore_motivazione,icebreaker,semaforo_verifica,note_verifica,settore_suggerito,settore_confermato_il";
   // Dal 25/11/2026 e' una condizione da mettere dentro un `and=(...)`, non un
   // parametro a se': la lista la combina con un secondo `or`.
   const CLASSIF_NON_SCARTATE = "or(semaforo_verifica.is.null,semaforo_verifica.neq.scartata)";
@@ -7565,7 +7575,7 @@ function App() {
     const azzera = sitoNuovo ? {
       settore: null, settore_confidenza: null, settore_motivazione: null,
       settore_suggerito: null, semaforo_verifica: null, note_verifica: null,
-      icebreaker: null, classificato_il: null,
+      icebreaker: null, classificato_il: null, settore_confermato_il: null,
     } : {};
     // Azzerare la classificazione senza rimettere lo stato in coda la
     // nasconderebbe di nuovo: il classificatore pesca `stato in
@@ -7877,7 +7887,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.26</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.27</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -10342,7 +10352,7 @@ function App() {
               sito_web:sito, stato:"nuovo",
               settore:null, settore_confidenza:null, settore_motivazione:null,
               settore_suggerito:null, semaforo_verifica:null, note_verifica:null,
-              icebreaker:null, classificato_il:null,
+              icebreaker:null, classificato_il:null, settore_confermato_il:null,
               aggiornato_il:new Date().toISOString()});
             if(ok){
               setCodeQueue(q=>({...q, siti:q.siti.filter(c=>c.id!==companyId)}));
@@ -10458,7 +10468,7 @@ function App() {
             const iceFin    = e.icebreaker!==undefined?e.icebreaker:row.icebreaker;
             const sitoFin   = e.sito_web!==undefined?e.sito_web:row.sito_web;
             // Salva + promuove a classificata → Phantom la prenderà al prossimo giro
-            const ok=await _classifPatch(id,{settore:settoreFin,icebreaker:iceFin,sito_web:sitoFin,settore_confidenza:'alta',semaforo_verifica:'✓',settore_suggerito:null,...statoDopoRevisione(row,'classificata')});
+            const ok=await _classifPatch(id,{settore:settoreFin,icebreaker:iceFin,sito_web:sitoFin,settore_confidenza:'alta',semaforo_verifica:'✓',settore_suggerito:null,settore_confermato_il:new Date().toISOString(),...statoDopoRevisione(row,'classificata')});
             if(!ok){showToast('Errore salvataggio');return;}
             setClassifReview(s=>({...s,rows:s.rows.filter(r=>r.id!==id)}));
             setClassifEdit(s=>{const n={...s};delete n[id];return n;});
@@ -10492,7 +10502,7 @@ function App() {
               sito_web: sito, stato: "nuovo",
               settore:null, settore_confidenza:null, settore_motivazione:null,
               settore_suggerito:null, semaforo_verifica:null, note_verifica:null,
-              icebreaker:null, classificato_il:null,
+              icebreaker:null, classificato_il:null, settore_confermato_il:null,
             });
             if(!ok){ showToast('Errore salvataggio'); return; }
             setClassifReview(s=>({...s, rows:s.rows.filter(r=>r.id!==id)}));
