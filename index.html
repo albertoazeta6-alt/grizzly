@@ -1005,6 +1005,35 @@ const inCodaProfiloPersonale = (az, personeNostre, contattiNostri) => {
 // qualcuno — ma solo da stati di attesa o di vicolo cieco. `hubspot_sync`,
 // `linkedin_upd`, `classificata` sono di passaggio verso Make o Phantom:
 // toccarli interferirebbe con quei giri, quindi lo stato resta.
+// PRONTE PER FACEBOOK — 11/12/2026, v6.28 (#234).
+// Alberto: «un pulsante Pronte per Facebook che si comporta come quello Pronte
+// per lo Scraper; da li' passo all'estensione, carico la lista e procedo».
+// Aziende per cui le strade automatiche sono finite senza dare niente: il sito
+// e' stato letto e Phantom ha risposto senza pagina (la condizione che
+// definisce `ricerca_esaurita`), oppure il sito non c'e'. Un'azienda appena
+// importata non ha email ne' pagina perche' nessuno le ha ancora cercate.
+// `url_ambigua` resta fuori: c'e' un candidato LinkedIn da decidere prima.
+// HubSpot e' la legge: stessa regola dell'Info automatica (`daCercareInfo`):
+// fuori chi su HubSpot ha gente, e chi e' oltre «lead». Fuori chi ha gia'
+// contatti nostri. La STESSA regola sta nell'estensione (facebook.js): due
+// regole diverse darebbero due numeri che si contraddicono.
+// Misurato l'11/12: 148 aziende.
+const STATI_FUORI_DA_FACEBOOK = ["esclusa","nogo","dati_insufficienti","hubspot_errore","url_ambigua"];
+const prontaPerFacebook = (az, contattiNostri) => {
+  if (!az) return false;
+  if (az.facebook_visto_il) return false;                       // gia' guardata
+  if ((az.email_generica || "").trim()) return false;           // l'email c'e' gia'
+  if (STATI_FUORI_DA_FACEBOOK.includes(az.stato)) return false;
+  if (/linkedin\.com\/company\//i.test(az.linkedin_url || "")) return false;  // la strada e' lo Scraper
+  const stradeFinite = az.stato === "sito_mancante" || (!!az.sito_letto_il && !!az.phantom_esito_il);
+  if (!stradeFinite) return false;
+  const hs = az.hs_contatti;
+  if (hs !== null && hs !== undefined && Number(hs) > 0) return false;
+  if (az.hs_lifecyclestage && az.hs_lifecyclestage !== "lead") return false;
+  if ((contattiNostri || 0) > 0) return false;
+  return true;
+};
+
 const STATI_CHE_IL_PROFILO_SBLOCCA = ["linkedin_ok","url_ambigua","ricerca_esaurita","nessuno_trovato","linkedin_ko"];
 const statoDopoProfilo = az =>
   STATI_CHE_IL_PROFILO_SBLOCCA.includes(az && az.stato) ? {stato: "contatti_trovati"} : {};
@@ -1710,6 +1739,9 @@ function App() {
   // 1.108 avevano gia' contatti su HubSpot. Mandarle tutte al Phantom avrebbe
   // significato fare prospecting su trattative aperte e su clienti acquisiti.
   const [importPronteScraper, setImportPronteScraper] = useState(false);
+  // v6.28 — «Pronte per Facebook»: la coda dell'estensione (#234), stessa
+  // forma delle Pronte per lo Scraper. Non si ricorda fra una sessione e l'altra.
+  const [importPronteFacebook, setImportPronteFacebook] = useState(false);
   // Il filtro dei domini discordi: come «Pronte per lo Scraper», non si ricorda
   // fra una sessione e l'altra. E' una lente che si accende quando serve, non
   // uno stato della schermata.
@@ -1851,8 +1883,10 @@ function App() {
     return false;
   };
 
+  const ePerFacebook = r => prontaPerFacebook(r, nostriContattiRef.current.get(r.id) || 0);
   const applicaFiltriImport = rows => (rows||[]).filter(r =>
     (!importPronteScraper || ePronta(r)) &&
+    (!importPronteFacebook || ePerFacebook(r)) &&
     (!importDominiDiscordi || dominiDiscordi(r)) &&
     (importStatoFilter.size === 0 || importStatoFilter.has(r.stato)) &&
     (!importSettoreFilter || (importSettoreFilter === "__vuoto__" ? !r.settore : r.settore === importSettoreFilter)) &&
@@ -4747,7 +4781,7 @@ function App() {
         // righe che il filtro ha gia' escluso.
         // hubspot_id: serve alla colonna «HubSpot». Senza, direbbe "no" a tutte
         // le righe — una colonna che mente e' peggio di una che manca.
-        const r = await fetch(`${sbUrl}/rest/v1/companies?select=id,nome,sito_web,linkedin_url,pagina_verificata_il,domini_verificati_il,citta,stato,settore,settore_confidenza,semaforo_verifica,fatturato,icebreaker,partita_iva,hs_lifecyclestage,hs_contatti,hubspot_id${filter}&order=creato_il.desc,id.desc&limit=${BATCH}&offset=${offset}`, {
+        const r = await fetch(`${sbUrl}/rest/v1/companies?select=id,nome,sito_web,linkedin_url,pagina_verificata_il,domini_verificati_il,citta,stato,settore,settore_confidenza,semaforo_verifica,fatturato,icebreaker,partita_iva,hs_lifecyclestage,hs_contatti,hubspot_id,sito_letto_il,phantom_esito_il,email_generica,facebook_visto_il,facebook_coda_il${filter}&order=creato_il.desc,id.desc&limit=${BATCH}&offset=${offset}`, {
           headers: {apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, Prefer:"count=none"}
         });
         const batch = r.ok ? await r.json() : [];
@@ -6447,6 +6481,38 @@ function App() {
     }
   };
 
+  // v6.28 — LA CODA FACEBOOK (#234). Stessa forma di `mettiInCodaScraper`:
+  // timbra `facebook_coda_il` (v40) sulle aziende scelte; l'estensione, tab
+  // 📘 Facebook, lavora quelle e solo quelle e azzera il timbro all'esito.
+  // Entrano solo le aziende che passano `prontaPerFacebook`: le altre si
+  // contano e si dicono, non si scartano in silenzio.
+  const mettiInCodaFacebook = async () => {
+    if (importSelected.size === 0) { showToast("⚠ Nessuna azienda selezionata"); return; }
+    const sel = importDati.rows.filter(r => importSelected.has(r.id));
+    const buoni  = sel.filter(ePerFacebook);
+    const scarti = sel.length - buoni.length;
+    if (!buoni.length) { showToast("⚠ Nessuna delle selezionate è pronta per Facebook"); return; }
+    if (scarti && !await customConfirm(
+      `${buoni.length} aziende sono pronte per Facebook.\n` +
+      `${scarti} verranno saltate: hanno gia' un'email o una pagina LinkedIn, sono gia' state guardate, hanno gente su HubSpot, o il giro automatico non e' finito.\n\nProcedo?`)) return;
+    const {url:sbUrl, key:sbKey} = getSbCreds();
+    if (!sbUrl || !sbKey) { showToast("⚠ Supabase non configurato"); return; }
+    const ids = buoni.map(r => r.id);
+    try {
+      const r = await fetch(`${sbUrl}/rest/v1/companies?id=in.(${ids.join(",")})`, {
+        method:"PATCH",
+        headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=minimal"},
+        body: JSON.stringify({facebook_coda_il: new Date().toISOString()})
+      });
+      if (!r.ok && r.status !== 204) throw new Error(`HTTP ${r.status}`);
+      showToast(`✓ ${buoni.length} aziende in coda per Facebook`);
+      pushLog("ok", `📘 ${buoni.length} aziende messe in coda per Facebook${scarti ? ` — ${scarti} saltate (non pronte)` : ""}. Nell'estensione, tab 📘 Facebook, premi «Carica coda».`);
+    } catch(e) {
+      showToast("✕ Errore scrittura coda Facebook");
+      pushLog("error", `✕ Coda Facebook: ${e.message} — la migration v40 è applicata?`);
+    }
+  };
+
   // Cancella a blocchi, controllando ogni risposta.
   //
   // Tutti gli id finivano in un solo `?id=in.(...)`: con trecento id l'URL
@@ -7887,7 +7953,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.27</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.28</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -9172,12 +9238,12 @@ function App() {
                                                     dev'essere diverso. "presunto" = info@ costruito sul
                                                     dominio, non letto dal sito: piu' probabile che rimbalzi. */}
                                                 {ct.tipo==="generico"&&(
-                                                  <span title={ct.email_origine==="presunto"?"Indirizzo presunto: info@ costruito sul dominio, non pubblicato dal sito":"Indirizzo letto dal sito aziendale"}
+                                                  <span title={ct.email_origine==="presunto"?"Indirizzo presunto: info@ costruito sul dominio, non pubblicato dal sito":ct.email_origine==="facebook"?"Indirizzo letto dalla pagina Facebook dell'azienda":"Indirizzo letto dal sito aziendale"}
                                                     style={{flexShrink:0,fontSize:8,fontWeight:700,padding:"1px 5px",borderRadius:3,whiteSpace:"nowrap",
                                                       color:ct.email_origine==="presunto"?"#fbbf24":"#67e8f9",
                                                       background:ct.email_origine==="presunto"?"rgba(251,191,36,0.12)":"rgba(6,182,212,0.12)",
                                                       border:`1px solid ${ct.email_origine==="presunto"?"rgba(251,191,36,0.3)":"rgba(6,182,212,0.3)"}`}}>
-                                                    {ct.email_origine==="presunto"?"info@ presunto":"info@"}
+                                                    {ct.email_origine==="presunto"?"info@ presunto":ct.email_origine==="facebook"?"info@ fb":"info@"}
                                                   </span>
                                                 )}
                                                 {/* v6.26 — l'email e' gia' di un contatto HubSpot: lo
@@ -9283,6 +9349,8 @@ function App() {
                           {importSelected.size>0&&<button onClick={rilanciPhantomSelezionate} style={{fontSize:10,fontWeight:700,color:"#86efac",background:"rgba(34,197,94,0.12)",border:"1px solid rgba(34,197,94,0.3)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>🔄 Phantom ({importSelected.size})</button>}
                           {importSelected.size>0&&<button onClick={mettiInCodaScraper} title="Mette queste aziende nella coda dello Scraper: aprendolo e premendo Avvia lavorera' esattamente queste, invece di prendersi da solo un blocco da 200"
                             style={{fontSize:10,fontWeight:700,color:"#fdba74",background:"rgba(249,115,22,0.12)",border:"1px solid rgba(249,115,22,0.35)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>⧉ In coda Scraper ({importSelected.size})</button>}
+                          {importSelected.size>0&&<button onClick={mettiInCodaFacebook} title="Mette nella coda Facebook dell'estensione le selezionate che sono pronte: nel tab 📘 Facebook premi «Carica coda». Scrive in archivio, reversibile."
+                            style={{...BTN.base,...BTN.blu,fontSize:10,padding:"2px 8px",whiteSpace:"nowrap"}}>📘 In coda Facebook ({importDati.rows.filter(r=>importSelected.has(r.id)&&ePerFacebook(r)).length})</button>}
                           {importSelected.size>0&&<button onClick={timbraDominiOk} title="Segna come guardati i domini email discordi delle aziende selezionate: non compariranno più nel filtro né nel referto"
                             style={{...BTN.base,...BTN.blu,fontSize:10,padding:"2px 8px",whiteSpace:"nowrap"}}>✓ Domini ok ({importDati.rows.filter(r=>importSelected.has(r.id)&&dominiDiscordi(r)).length})</button>}
                           {importSelected.size>0&&<button onClick={timbraPaginaOk} title="Segna come giusta la pagina LinkedIn delle aziende selezionate che il referto segnala: non le segnalera' piu'"
@@ -9467,6 +9535,35 @@ function App() {
                                               contato». Il 19/11 Alberto ha chiesto proprio
                                               «non leggo il numero» — e la risposta era zero. */}
                                           ⧉ Pronte per lo Scraper <span style={{opacity:n?1:0.5}}>({n})</span>
+                                        </button>
+                                      );
+                                    })()}
+                                    {/* v6.28 — Pronte per Facebook (#234): stessa forma, stessa regola del
+                                        colore (grigio spento, colorato acceso), numero sempre visibile. */}
+                                    {(()=>{
+                                      const n = (importDati.rows||[]).filter(ePerFacebook).length;
+                                      return (
+                                        <button onClick={async ()=>{
+                                            const attiva = !importPronteFacebook;
+                                            setImportPronteFacebook(attiva);
+                                            if (attiva) {
+                                              setImportStatoFilter(new Set());
+                                              if (!importTutteRunRef.current) {
+                                                importTutteRunRef.current = true;
+                                                setImportTutteRun(true);
+                                                await openImportDati(null);
+                                              }
+                                            }
+                                          }}
+                                          title={"Le aziende da cercare a mano su Facebook:\n" +
+                                                 "sito gia' letto e ricerca LinkedIn finita senza pagina (o senza sito),\n" +
+                                                 "nessuna email, nessuno su HubSpot, mai guardate su Facebook.\n" +
+                                                 "Selezionale e premi «📘 In coda Facebook»."}
+                                          style={{padding:"3px 10px",fontSize:10,fontWeight:700,borderRadius:5,cursor:"pointer",whiteSpace:"nowrap",
+                                            color: importPronteFacebook ? "#fff" : "#94a3b8",
+                                            background: importPronteFacebook ? "rgba(59,130,246,0.35)" : "transparent",
+                                            border: `1px solid ${importPronteFacebook ? "rgba(59,130,246,0.7)" : "rgba(148,163,184,0.25)"}`}}>
+                                          📘 Pronte per Facebook <span style={{opacity:n?1:0.5}}>({n})</span>
                                         </button>
                                       );
                                     })()}
