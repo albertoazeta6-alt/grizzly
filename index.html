@@ -297,6 +297,62 @@ async function sbTutte(url, headers, percorso, BATCH = 1000) {
   }
 }
 
+// ── NOME INCERTO: INIZIO ─────────────────────────────────────────────────────
+// Controllo 12 del referto (#232, 11/12/2026). Il trigger della v42 divide
+// `nome_completo` in `nome` e `cognome` per le persone nuove; quando la
+// divisione e' incerta («Ianni Marco»: e' Marco Ianni o Ianni Marco?) il
+// contatto PARTE LO STESSO (nome = prima parola, cognome = il resto) ma viene
+// segnato `nome_esito='incerto'`, e il referto lo mostra perche' una persona
+// lo guardi. Decisione di Alberto: non si trattiene nessuno, si segnala.
+//
+// IL TIMBRO STA DENTRO LA REGOLA: la query filtra gia' `nome_verificato_il`
+// nullo, quindi segno, filtro e referto smettono insieme dopo il ✓.
+//
+// TRE ESITI. Le colonne esistono solo dopo la migrazione v42; `sbTutte` su un
+// errore restituisce le righe lette finora (cioe' [] = «non c'e' niente»), che
+// qui sarebbe una bugia: per questo il controllo ha la sua lettura, che
+// restituisce `null` se Supabase risponde con un errore (colonna assente
+// compresa) e `[]` solo se ha letto e non c'era niente.
+const NOME_INCERTO_PERCORSO =
+  "contacts?tipo=eq.persona&nome_esito=eq.incerto&nome_verificato_il=is.null" +
+  "&select=id,nome_completo,nome,cognome,stato,linkedin_url,hubspot_contact_id,companies(nome)&order=id.asc";
+
+// La divisione che e' partita davvero, come la vede chi guarda.
+function nomeProposto(c) {
+  const nome = (c.nome || "").trim(), cognome = (c.cognome || "").trim();
+  return `${nome || "—"} | ${cognome || "—"}`;
+}
+
+// Una riga del referto per contatto: testo, link alla scheda, tasto ✓.
+function rigaNomeIncerto(c) {
+  const hs = c.hubspot_contact_id
+    ? `https://app-eu1.hubspot.com/contacts/145447510/record/0-1/${c.hubspot_contact_id}`
+    : null;
+  return {
+    msg: `   · ${c.nome_completo || "?"} — diviso «${nomeProposto(c)}» — ${c.companies?.nome || "?"} (${c.stato || "?"}${hs ? ", su HubSpot" : ""})`,
+    link: hs || c.linkedin_url || null,
+    azioni: [{etichetta: "✓", titoloTasto: "Nome giusto: non segnalarlo più", colonna: "nome_verificato_il",
+              ids: [c.id], fatto: `${c.nome_completo || "contatto"}: nome verificato`}],
+  };
+}
+
+// null = non ho potuto leggere; [] = ho letto e non c'e' niente.
+async function leggiNomiIncerti(url, headers, fetchFn = fetch, BATCH = 1000) {
+  let righe = [], offset = 0;
+  try {
+    for (;;) {
+      const r = await fetchFn(`${url}/rest/v1/${NOME_INCERTO_PERCORSO}&limit=${BATCH}&offset=${offset}`, {headers});
+      if (!r.ok) return null;
+      const b = await r.json();
+      if (!Array.isArray(b)) return null;
+      righe = righe.concat(b);
+      if (b.length < BATCH) return righe;
+      offset += BATCH;
+    }
+  } catch { return null; }
+}
+// ── NOME INCERTO: FINE ───────────────────────────────────────────────────────
+
 async function sbGet(table, params={}) {
   const {url,key} = getSbCreds(); if(!url||!key) return null;
   const base = {select:"*",...params};
@@ -5990,6 +6046,20 @@ function App() {
             ]})));
       }
 
+      // 12 · nome incerto (#232): persone partite con la divisione nome/cognome
+      // dubbia. Il timbro nome_verificato_il sta dentro la query. Se la lettura
+      // fallisce (colonne della v42 non ancora create, rete) NON e' «zero»: si
+      // dichiara «non ho potuto controllare» e gli altri controlli restano.
+      const nomiIncerti = await leggiNomiIncerti(url, h);
+      if (nomiIncerti === null) {
+        pushLog("warn", "⬡ Controllo 12 (nome incerto): non ho potuto controllare — lettura fallita");
+      } else if (nomiIncerti.length) {
+        trovati++;
+        pushAttenzioneGruppo(
+          `📋 ${nomiIncerti.length} person${nomiIncerti.length===1?"a":"e"} con il nome diviso in modo incerto: controlla nome e cognome`,
+          nomiIncerti.slice(0, 10).map(rigaNomeIncerto));
+      }
+
       // Il traffico verso Supabase si DICHIARA sempre, anche quando e' poco:
       // e' un numero da guardare crescere, non un allarme da far scattare.
       // Il 9/11 il progetto e' stato sospeso per quota superata e per capire
@@ -7087,16 +7157,21 @@ function App() {
       // punto in cui passano TUTTE le strade d'invio — selezione, auto-invio
       // e «manda tutti i pronti» — e perche' e' il dato fresco.
       const rows = await sbTutte(sbUrlF, {apikey:sbKeyF, Authorization:`Bearer ${sbBearer()}`},
-        `contacts?id=in.(${contactIds.join(",")})&select=id,nome_completo,ruolo,linkedin_url,email,email_verificata_il,companies(nome,sito_web,hubspot_id,hs_lifecyclestage)&order=id.asc`);
+        `contacts?id=in.(${contactIds.join(",")})&select=id,nome_completo,nome,cognome,ruolo,linkedin_url,email,email_verificata_il,companies(nome,sito_web,hubspot_id,hs_lifecyclestage)&order=id.asc`);
       verificataDi = new Map(rows.map(r => [r.id, !!r.email_verificata_il]));
       faseDi = new Map(rows.map(r => [r.id, (r.companies?.hs_lifecyclestage || "").trim()]));
       contactsPayload = rows.map(c => {
         const nameParts = (c.nome_completo||"").trim().split(/\s+/);
+        // `nome` e `cognome` (v42, #232) sono riempiti dal trigger del database;
+        // se vuoti si ricade sulla divisione di prima. Stanno nella select
+        // sopra perche' la pubblicazione avviene SOLO dopo la migrazione
+        // (regola di CLAUDE.md: migrazioni prima del codice): senza le
+        // colonne la lettura fallirebbe e bloccherebbe ogni invio.
         return {
           id: c.id,
           email: c.email||"",
-          firstName: nameParts[0]||"",
-          lastName: nameParts.slice(1).join(" ")||"",
+          firstName: c.nome || nameParts[0]||"",
+          lastName: c.cognome || nameParts.slice(1).join(" ")||"",
           role: c.ruolo||"",
           linkedinUrl: c.linkedin_url||"",
           companyName: c.companies?.nome||"",
@@ -7953,7 +8028,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.28</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.29</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
