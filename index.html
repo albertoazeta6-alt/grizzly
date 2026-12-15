@@ -352,6 +352,28 @@ async function leggiNomiIncerti(url, headers, fetchFn = fetch, BATCH = 1000) {
   } catch { return null; }
 }
 // ── NOME INCERTO: FINE ───────────────────────────────────────────────────────
+// ── LINK SITO: INIZIO ────────────────────────────────────────────────────────
+// Il sito si salva SENZA www (normalizeSitoWeb: il dato resta normalizzato), ma
+// il link cliccabile deve averlo: 15/12/2026, Alberto, schermata Ricerca
+// aziende: «quando clicco il sito manca il www. e google non lo apre». Stessa
+// storia nell'estensione, risolta lo stesso giorno con fbIndirizzoSito: questa
+// e' la COPIA della sua regola (fbDominio + FB_SUFFISSI_2 + fbIndirizzoSito in
+// grizzly_extension/.../facebook.js); se cambia la', va cambiata qui, e
+// test_link_sito.js confronta le due. Dominio a due parti → www (ditta.it →
+// www.ditta.it); sottodominio (shop.ditta.it) lasciato com'e'; co.uk, com.br,
+// com.au contano come una parte sola; il path si toglie. null = niente da mostrare.
+const SITO_SUFFISSI_2 = new Set(['co.uk', 'com.br', 'com.au']);
+function indirizzoSito(s) {
+  let d = String(s || '').trim().toLowerCase();
+  d = d.replace(/^https?:\/\//, '').replace(/^www\./, '');
+  d = d.split('/')[0].split('?')[0].split('#')[0];
+  if (!d.includes('.')) return null;
+  const parti = d.split('.');
+  const base = SITO_SUFFISSI_2.has(parti.slice(-2).join('.')) ? 3 : 2;
+  const host = parti.length <= base ? 'www.' + d : d;
+  return { testo: host, href: 'https://' + host };
+}
+// ── LINK SITO: FINE ──────────────────────────────────────────────────────────
 
 async function sbGet(table, params={}) {
   const {url,key} = getSbCreds(); if(!url||!key) return null;
@@ -8028,7 +8050,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.29</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.30</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -9350,7 +9372,7 @@ function App() {
                                             </td>
                                             <td style={{padding:"5px 8px",maxWidth:140,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} onClick={e=>e.stopPropagation()}>
                                               {ct.companies?.sito_web
-                                                ? <a href={/^https?:\/\//i.test(ct.companies.sito_web)?ct.companies.sito_web:"https://"+ct.companies.sito_web} target="_blank" style={{color:"#60a5fa",fontSize:9,textDecoration:"none"}} onClick={e=>e.stopPropagation()}>{ct.companies.sito_web.replace(/^https?:\/\//,"")}</a>
+                                                ? (()=>{const ind=indirizzoSito(ct.companies.sito_web);return <a href={ind?ind.href:"https://"+ct.companies.sito_web} target="_blank" style={{color:"#60a5fa",fontSize:9,textDecoration:"none"}} onClick={e=>e.stopPropagation()}>{ind?ind.testo:ct.companies.sito_web.replace(/^https?:\/\//,"")}</a>;})()
                                                 : <span style={{color:C.muted,fontSize:9}}>—</span>}
                                             </td>
                                             <td style={{padding:"4px 6px",whiteSpace:"nowrap"}} onClick={e=>e.stopPropagation()}>
@@ -9865,7 +9887,7 @@ function App() {
                                                 background:ed.sito_web!==undefined?"rgba(245,158,11,0.08)":"transparent",
                                                 color:C.text,outline:"none"}}/>
                                             {sito&&(
-                                              <a href={/^https?:\/\//i.test(sito)?sito:"https://"+sito} target="_blank" rel="noreferrer"
+                                              <a href={(indirizzoSito(sito)||{href:"https://"+sito}).href} target="_blank" rel="noreferrer"
                                                 title="Apri il sito" style={{flexShrink:0,fontSize:10,textDecoration:"none",color:C.muted}}>↗</a>
                                             )}
                                           </div>
@@ -10206,7 +10228,7 @@ function App() {
                             <tr key={r.id} style={{borderBottom:`1px solid rgba(59,130,246,0.06)`,background:i%2===0?"transparent":"rgba(59,130,246,0.02)"}}>
                               <td style={{padding:"6px 10px",fontWeight:600,color:C.textHi,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{r.nome}</td>
                               <td style={{padding:"6px 10px",overflow:"hidden",maxWidth:0}}>
-                                {r.sito_web?<a href={/^https?:\/\//i.test(r.sito_web)?r.sito_web:"https://"+r.sito_web} target="_blank" rel="noreferrer" style={{fontSize:10,color:C.accent,textDecoration:"none",display:"block",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{r.sito_web}</a>:<span style={{color:C.muted}}>—</span>}
+                                {r.sito_web?(()=>{const ind=indirizzoSito(r.sito_web);return <a href={ind?ind.href:(/^https?:\/\//i.test(r.sito_web)?r.sito_web:"https://"+r.sito_web)} target="_blank" rel="noreferrer" style={{fontSize:10,color:C.accent,textDecoration:"none",display:"block",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{ind?ind.testo:r.sito_web}</a>;})():<span style={{color:C.muted}}>—</span>}
                               </td>
                               <td style={{padding:"6px 10px",color:"#a78bfa",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{r.settore||"—"}</td>
                               <td style={{padding:"6px 10px"}}><span style={{fontSize:9,fontWeight:700,color:confColor(r.settore_confidenza),textTransform:"uppercase"}}>{r.settore_confidenza||"—"}</span></td>
@@ -10427,7 +10449,7 @@ function App() {
                                     return (
                                       <tr key={row.id} style={{borderBottom:`1px solid ${C.border}`,background:i%2===0?"transparent":"rgba(255,255,255,0.02)"}}>
                                         <td style={{padding:"5px 10px",color:C.text,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.nome}</td>
-                                        <td style={{padding:"5px 10px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.sito_web?<a href={row.sito_web} target="_blank" rel="noopener noreferrer" style={{color:C.accent,textDecoration:"none"}}>{row.sito_web.replace(/^https?:\/\/(www\.)?/,"").split("/")[0]}</a>:"—"}</td>
+                                        <td style={{padding:"5px 10px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.sito_web?(()=>{const ind=indirizzoSito(row.sito_web);return <a href={ind?ind.href:row.sito_web} target="_blank" rel="noopener noreferrer" style={{color:C.accent,textDecoration:"none"}}>{ind?ind.testo:row.sito_web.replace(/^https?:\/\/(www\.)?/,"").split("/")[0]}</a>;})():"—"}</td>
                                         <td style={{padding:"5px 10px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.linkedin_url?<a href={row.linkedin_url} target="_blank" rel="noopener noreferrer" style={{color:"#60a5fa",textDecoration:"none",fontSize:9}}>LinkedIn ↗</a>:"—"}</td>
                                         <td style={{padding:"5px 10px",color:C.muted,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.citta||"—"}</td>
                                         <td style={{padding:"5px 10px",whiteSpace:"nowrap"}}><span style={{color:stCfg.color,fontWeight:600,fontSize:9}}>{stCfg.label||row.stato}</span></td>
@@ -11032,8 +11054,8 @@ function App() {
                                 <td style={{padding:"6px 10px",color:C.muted,fontSize:10,whiteSpace:"nowrap"}}>{fmtFatturato(az.fatturato)}</td>
                                 <td style={{padding:"6px 10px",maxWidth:150,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
                                   {az.sito_web
-                                    ? <a href={az.sito_web.startsWith("http")?az.sito_web:`https://${az.sito_web}`} target="_blank" rel="noopener"
-                                        style={{color:"#3b82f6",textDecoration:"none",fontSize:10}}>{az.sito_web}</a>
+                                    ? (()=>{const ind=indirizzoSito(az.sito_web);return <a href={ind?ind.href:(az.sito_web.startsWith("http")?az.sito_web:`https://${az.sito_web}`)} target="_blank" rel="noopener"
+                                        style={{color:"#3b82f6",textDecoration:"none",fontSize:10}}>{ind?ind.testo:az.sito_web}</a>;})()
                                     : <span style={{color:C.muted}}>—</span>}
                                 </td>
                                 <td style={{padding:"6px 10px",maxWidth:240,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
