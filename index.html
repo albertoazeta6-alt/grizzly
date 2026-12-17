@@ -426,6 +426,9 @@ async function loadSettings() {
   if(!rows) return null;        // lettura fallita
   if(!rows.length) return {};   // letta, ma vuota
   const m = Object.fromEntries(rows.map(r=>[r.chiave, r.valore||""]));
+  // Il lucchetto (17/12/2026) vive in `settings` ma NON e' un'impostazione:
+  // cambia ogni minuto e nessuno deve vederlo ne' modificarlo da Impostazioni.
+  delete m.pagina_al_comando;   // = LUCCHETTO_CHIAVE, scritto per esteso perche' test_impostazioni esegue questa funzione da sola
   // Webhook e secret degli scenari Make
   if(m.make_webhook_hubspot)   MAKE.hubspot    = m.make_webhook_hubspot;
   if(m.make_webhook_email)     MAKE.cercaEmail = m.make_webhook_email;
@@ -451,6 +454,106 @@ async function saveSetting(chiave, valore) {
     });
     return r.ok;
   } catch { return false; }
+}
+
+// ── IL LUCCHETTO: INIZIO — 17/12/2026 ─────────────────────────────────────
+//
+// PERCHE' ESISTE. Alberto, 17/12: vuole tenere online la versione vecchia di
+// Grizzly e, a un secondo indirizzo, la nuova, tutte e due sullo STESSO
+// Supabase. Misurato quel giorno: la webapp ha automatismi che partono da soli
+// a pagina aperta (auto-invio a HubSpot + Lemlist, sync HubSpot, auto-avvio di
+// classificatore e Phantom, Info dopo la classificazione, referto) e nessuna
+// protezione contro due pagine aperte insieme. Con due pagine ogni automatismo
+// puo' partire due volte, anche l'invio che manda posta a nome di Alberto.
+//
+// LA REGOLA: una sola pagina e' «al comando». Il lucchetto e' una riga di
+// `settings` (chiave `pagina_al_comando`, categoria `sistema`, tipo `json`).
+// La pagina al comando lo rinnova ogni 60 secondi; chi non e' al comando non
+// lancia automatismi, ma le azioni a mano (un clic) funzionano sempre.
+// Peso: una lettura e una scrittura di UNA riga al minuto, nessuna tabella.
+//
+// TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
+// controllare (lettura fallita, valore illeggibile): vale come NON al comando,
+// perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
+const VERSIONE_GRIZZLY = "6.31";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const LUCCHETTO_CHIAVE = "pagina_al_comando";
+const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
+
+// Decisione pura. `riga`: null = lettura fallita; {valore:null|""} = letta e
+// vuota; {valore:"<json>"} = letta.
+const decidiComando = ({riga, mioId, adesso}) => {
+  if (riga === null || riga === undefined) return {alComando:null, prendi:false, motivo:"non ho potuto leggere il lucchetto"};
+  if (!riga.valore) return {alComando:true, prendi:true, motivo:"lucchetto libero"};
+  let v;
+  try { v = JSON.parse(riga.valore); } catch(e) { v = null; }
+  const quando = v && typeof v.rinnovato_il === "string" ? Date.parse(v.rinnovato_il) : NaN;
+  if (!v || typeof v !== "object" || !v.id || Number.isNaN(quando))
+    return {alComando:null, prendi:false, motivo:"il lucchetto e' illeggibile"};
+  if (v.id === mioId) return {alComando:true, prendi:true, motivo:"lucchetto mio, rinnovato"};
+  const eta = adesso - quando;
+  if (eta >= LUCCHETTO_SCADE_MS) return {alComando:true, prendi:true, motivo:"lucchetto scaduto"};
+  return {alComando:false, prendi:false, motivo:"al comando c'e' un'altra pagina",
+          altra:{id:v.id, versione:v.versione || "?", url:v.url || "?", etaSecondi:Math.max(0, Math.round(eta/1000))}};
+};
+
+// Un giro: legge, eventualmente prende/rinnova, e RILEGGE per confermare (due
+// pagine che scrivono nello stesso istante: vince chi rilegge il proprio id).
+// `forza` = «Prendi il comando»: scrive comunque, poi rilegge. L'I/O e' passato
+// da fuori, cosi' il collaudo lo esegue con un archivio finto.
+const giroLucchetto = async ({leggi, scrivi, mioId, adesso, versione, url, forza=false}) => {
+  if (!forza) {
+    const d = decidiComando({riga: await leggi(), mioId, adesso: adesso()});
+    if (!d.prendi) return d;
+  }
+  const ok = await scrivi({id:mioId, versione, url, rinnovato_il:new Date(adesso()).toISOString()});
+  if (!ok) return {alComando:null, prendi:false, motivo:"non sono riuscito a scrivere il lucchetto"};
+  return decidiComando({riga: await leggi(), mioId, adesso: adesso()});
+};
+// ── IL LUCCHETTO: FINE ────────────────────────────────────────────────────
+
+const MIO_ID_PAGINA = (() => {
+  const nuovo = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  try {
+    let i = sessionStorage.getItem("grizzly_pagina_id");
+    if (!i) { i = nuovo(); sessionStorage.setItem("grizzly_pagina_id", i); }   // un F5 della stessa scheda resta la stessa pagina
+    return i;
+  } catch(e) { return nuovo(); }
+})();
+
+async function leggiLucchetto() {
+  const rows = await sbGet("settings", {select:"valore", chiave:`eq.${LUCCHETTO_CHIAVE}`});
+  if (!rows) return null;   // lettura fallita: NON e' «libero»
+  return {valore: rows[0]?.valore ?? null};
+}
+
+async function scriviLucchetto(valore) {
+  const {url,key} = getSbCreds(); if(!url||!key) return false;
+  try {
+    const r = await fetch(`${url}/rest/v1/settings?on_conflict=chiave`, {
+      method: "POST",
+      headers: {apikey: key, Authorization: `Bearer ${sbBearer()}`, "Content-Type": "application/json",
+                Prefer: "resolution=merge-duplicates,return=minimal"},
+      body: JSON.stringify({chiave: LUCCHETTO_CHIAVE, valore: JSON.stringify(valore), tipo: "json", categoria: "sistema",
+                            descrizione: "Quale pagina Grizzly e' al comando (automatismi). Non modificare a mano.",
+                            aggiornato_il: new Date().toISOString()})
+    });
+    return r.ok;
+  } catch { return false; }
+}
+
+// Chiusura della pagina: libera la riga SOLO se e' ancora la mia (PATCH
+// condizionato sull'id), best effort — `keepalive` fa partire la richiesta
+// anche mentre la pagina si chiude. Se non parte, il lucchetto scade da solo.
+function liberaLucchetto(mioId) {
+  try {
+    const {url,key} = getSbCreds(); if(!url||!key) return;
+    const solo = encodeURIComponent(`*"id":"${mioId}"*`);
+    fetch(`${url}/rest/v1/settings?chiave=eq.${LUCCHETTO_CHIAVE}&valore=like.${solo}`, {
+      method: "PATCH", keepalive: true,
+      headers: {apikey: key, Authorization: `Bearer ${sbBearer()}`, "Content-Type": "application/json", Prefer: "return=minimal"},
+      body: JSON.stringify({valore: ""})
+    }).catch(() => {});
+  } catch(e) {}
 }
 
 async function sbWritePipelineState(fase, stato, dettaglio) {
@@ -2216,6 +2319,26 @@ function App() {
     try { return localStorage.getItem("grizzly_pausa_tutto") === "1"; } catch { return false; }
   });
   const pausaTuttoRef = React.useRef(false);
+  // ── IL LUCCHETTO (vedi `decidiComando`) ──────────────────────────────────
+  // `alComandoRef` e' LA domanda che ogni automatismo si fa prima di partire:
+  // true = questa pagina e' al comando; false = lo e' un'altra; null = non ho
+  // potuto controllare (o non l'ho ancora fatto). Solo `true` lascia partire.
+  const alComandoRef = React.useRef(null);
+  const alComandoMotivoRef = React.useRef("controllo del comando in corso");
+  const saltatiRef = React.useRef(new Set());
+  const giroLucchettoRef = React.useRef(null);
+  const [comando, setComando] = useState({alComando:null, motivo:"controllo in corso", altra:null, visto:false, vistoIl:0});
+  const alComandoPer = (nome) => {
+    if (alComandoRef.current === true) return true;
+    // UNA volta per automatismo, non a ogni giro di polling (lezione del 26/10).
+    if (!saltatiRef.current.has(nome)) {
+      saltatiRef.current.add(nome);
+      pushLog("warn", alComandoRef.current === false
+        ? `⏸ ${nome} saltato: Grizzly è al comando in un'altra pagina`
+        : `⏸ ${nome} saltato: ${alComandoMotivoRef.current}`);
+    }
+    return false;
+  };
   useEffect(() => {
     pausaTuttoRef.current = pausaTutto;
     try { localStorage.setItem("grizzly_pausa_tutto", pausaTutto ? "1" : "0"); } catch {}
@@ -2814,7 +2937,10 @@ function App() {
         }
       }
       else if (!autoNuovoFiringRef.current && !utenteSuCode && !runInitializingRef.current) {
-        if (!pipelineInCorso) {
+        if (!pipelineInCorso && !alComandoPer("Auto-avvio classificatore")) {
+          // Lucchetto: un'altra pagina e' al comando. Nessun log di «in attesa»:
+          // non e' la pipeline a essere occupata.
+        } else if (!pipelineInCorso) {
           autoNuovoFiringRef.current = true;
           autoNuovoFiredAtRef.current = Date.now();
           pendingAutoClassificaRef.current = false;
@@ -2870,7 +2996,7 @@ function App() {
       // «Pipeline in corso — Phantom auto per classificate in attesa» a ripetizione.
       // Il cancello ora sono i timbri, che sanno davvero chi ha finito; il guard
       // torna a fare solo il suo mestiere, cioe' impedire un secondo lancio.
-      if (pendingPhantomHubspotRef.current.length > 0 && MAKE.hubspot && !utenteSuCode) {
+      if (pendingPhantomHubspotRef.current.length > 0 && MAKE.hubspot && !utenteSuCode && alComandoPer("Sync HubSpot post-Phantom")) {
         const idsAll = pendingPhantomHubspotRef.current;
         pendingPhantomHubspotRef.current = [];
         // Controlla quali aziende hanno effettivamente linkedin_url (Phantom ha trovato la pagina)
@@ -2980,7 +3106,7 @@ function App() {
         const candidate = classificataRows.filter(r => !phantomAbbandonateRef.current.has(r.id));
         const ids  = candidate.map(r => r.id);
         const nomi = candidate.map(r => r.nome).join(", ");
-        if (ids.length > 0) {
+        if (ids.length > 0 && alComandoPer("Auto-avvio Phantom")) {
           pushLog("info", `↺ Auto-avvio Phantom (${ids.length} aziend${ids.length===1?"a":"e"} classificat${ids.length===1?"a":"e"}): ${nomi}`);
           // Imposta guard solo se ci sono aziende reali — evita di bloccare trigger successivi
           autoPhantomFiringRef.current = true;
@@ -3055,7 +3181,9 @@ function App() {
         pushLog("error", `✕ Sync HubSpot: ${liUpdRows.length} aziend${liUpdRows.length===1?"a":"e"} ferm${liUpdRows.length===1?"a":"e"} in linkedin_upd da ${Math.round(ATTESA_SYNC_HUBSPOT/60000)} minuti — lo scenario 2 non le sta spostando. Controlla le email di errore; per ritentare usa Forza Aggiornamento HubSpot.`);
       }
       else if (!hubspotLinkedinUpdFiringRef.current && MAKE.hubspot && !utenteSuCode) {
-        if (!pipelineInCorso && !phantomOra) {
+        if (!pipelineInCorso && !phantomOra && !alComandoPer("Sync HubSpot URL ambigue")) {
+          // Lucchetto: un'altra pagina e' al comando.
+        } else if (!pipelineInCorso && !phantomOra) {
           hubspotLinkedinUpdFiringRef.current = true;
           hubspotLinkedinUpdFiredAtRef.current = Date.now();
           pendingAutoHubspotRef.current = false;
@@ -3805,12 +3933,14 @@ function App() {
 
   useEffect(() => {
     if (autoProceedUrl) {
+      // Lucchetto: il flag resta alzato e riparte quando questa pagina prende il comando.
+      if (!alComandoPer("Avvio HubSpot dopo gli URL")) return;
       setAutoProceedUrl(false);
       // Non procedere se HubSpot è già stato chiamato per questo run
       if (runId && localStorage.getItem(`grizzly_hubspot_fired_${runId}`)) return;
       setTimeout(() => continuaDopoUrl(), 1500);
     }
-  }, [autoProceedUrl, continuaDopoUrl, runId]);
+  }, [autoProceedUrl, continuaDopoUrl, runId, comando.alComando]);
 
   // Quando classifica E company sono entrambi completati → avvia HubSpot automaticamente
   // Guard unico: stato hubspot (se non è bloccato, qualcuno ha già sparato) + localStorage cross-session
@@ -3822,8 +3952,9 @@ function App() {
     if (companyFase?.stato !== "completato") return;
     if (!["bloccato","in_attesa"].includes(hubspotFase?.stato)) return; // guard stato — previene doppio lancio
     if (runId && localStorage.getItem(`grizzly_hubspot_fired_${runId}`)) return; // guard cross-session
+    if (!alComandoPer("Avvio HubSpot a classificazione e company page completate")) return;
     continuaDopoUrl();
-  }, [fasi, runId, continuaDopoUrl]);
+  }, [fasi, runId, continuaDopoUrl, comando.alComando]);
 
   // Quando hubspot completa → attiva lemlist
   useEffect(() => {
@@ -3892,6 +4023,9 @@ function App() {
     // rilancia la classificazione un istante dopo averla fermata.
     if (pausaTuttoRef.current) { pushLog("info","⏸ Classificazione non avviata — sistema in pausa"); return; }
     if (classifPausaRef.current) { pushLog("info","⏸ Classificazione non avviata — auto-avvio in pausa"); return; }
+    // Lucchetto: stessa regola della pausa. Non si segna classificaAutoRef, cosi'
+    // l'effetto riparte da solo quando questa pagina prende il comando.
+    if (!alComandoPer("Auto-avvio classificazione")) return;
     classificaAutoRef.current = true;
     // Prima controlla se ci sono aziende da classificare
     fetchClassificaCount().then(n => {
@@ -3950,7 +4084,7 @@ function App() {
         } else { pushLog("warn",`⚠ Classificazione: ${j.status}`); }
       }).catch(e=>{ pushLog("error","✕ Errore avvio classificazione: "+e.message); });
     });
-  }, [fasi, sbSettings, getSbCreds, fetchClassificaCount]);
+  }, [fasi, sbSettings, getSbCreds, fetchClassificaCount, comando.alComando]);
 
   // Stato della fase classifica isolato — evita che ogni cambio di fasi resetti il polling
   const classificaStato = React.useMemo(() => fasi.find(f => f.id === "classifica")?.stato, [fasi]);
@@ -4023,7 +4157,9 @@ function App() {
             // su una classificazione che non esiste piu', ripetendo sempre la
             // stessa riga di log — che e' proprio il sintomo osservato.
             if (sj?.in_corso === false && !sj?.ultimo_run?.avviato_il && n > 0) {
-              if (!rilancioAgenteRef.current) {
+              if (!rilancioAgenteRef.current && !alComandoPer("Rilancio del classificatore dopo il riavvio dell'agente")) {
+                // Lucchetto: ci pensa la pagina al comando.
+              } else if (!rilancioAgenteRef.current) {
                 rilancioAgenteRef.current = true;
                 pushLog("warn", `⚠ L'agente non sta classificando (probabile riavvio) — rilancio ${n} aziende`);
                 try {
@@ -4223,6 +4359,40 @@ function App() {
     return () => { clearTimeout(t); syncs.forEach(clearTimeout); };
   }, []);
 
+  // ── IL LUCCHETTO: il giro ogni 60 secondi ───────────────────────────────
+  // Parte subito dopo il login e poi ogni minuto. Dipende dal solo fatto di
+  // essere entrati (`!!authSession`), non dall'oggetto sessione, che si
+  // rinnova ogni ora e farebbe ripartire il giro.
+  const dentro = !!authSession;
+  useEffect(() => {
+    if (!dentro) return;
+    let vivo = true, inCorso = false;
+    const giro = async (forza = false) => {
+      if (inCorso) return;
+      inCorso = true;
+      try {
+        const d = await giroLucchetto({leggi: leggiLucchetto, scrivi: scriviLucchetto, mioId: MIO_ID_PAGINA,
+          adesso: Date.now, versione: VERSIONE_GRIZZLY, url: location.pathname, forza});
+        if (!vivo) return;
+        const prima = alComandoRef.current;
+        alComandoRef.current = d.alComando;
+        alComandoMotivoRef.current = d.motivo;
+        if (d.alComando === true) saltatiRef.current = new Set();   // riarma gli avvisi «saltato»
+        if (prima === true && d.alComando !== true)
+          pushLog("warn", `⏸ Questa pagina non è più al comando (${d.motivo}): gli automatismi sono spenti`);
+        else if (prima === false && d.alComando === true)
+          pushLog("ok", "▶ Questa pagina è ora al comando: gli automatismi sono accesi");
+        setComando({alComando:d.alComando, motivo:d.motivo, altra:d.altra||null, visto:true, vistoIl:Date.now()});
+      } finally { inCorso = false; }
+    };
+    giroLucchettoRef.current = giro;
+    giro();
+    const t = setInterval(() => giro(), 60 * 1000);
+    const lascia = () => { if (alComandoRef.current === true) liberaLucchetto(MIO_ID_PAGINA); };
+    window.addEventListener("beforeunload", lascia);
+    return () => { vivo = false; clearInterval(t); window.removeEventListener("beforeunload", lascia); };
+  }, [dentro]);
+
   // Polling regolare. Anche questo si monta una volta sola: l'intervallo chiama
   // sempre l'ultima versione della callback attraverso il ref, quindi non c'e'
   // nessun motivo di ricrearlo quando quella cambia.
@@ -4294,6 +4464,11 @@ function App() {
     if (inCoda > 0) lemlistAutoFiredRef.current = false;
     if (lemlistAutoFiredRef.current) return;
     if (pronti > 0 && inCoda === 0) {
+      // Lucchetto (17/12/2026): l'auto-invio manda posta a nome di Alberto, e con
+      // due pagine aperte partirebbe due volte. Si controlla PRIMA di ogni altro
+      // messaggio, cosi' una pagina che non e' al comando tace; riparte da sola
+      // al giro dopo se prende il comando (la guardia non e' ancora stata alzata).
+      if (!alComandoPer("Auto-invio a HubSpot + Lemlist")) return;
       // v5.25 — l'auto-invio riguarda SOLO i contatti del lotto appena cercato.
       // Prima chiamava avviaLemlist() senza argomenti, che rastrellava tutti
       // gli idonei del database: il 15/10 su 6 contatti cercati ne sono partiti
@@ -6136,6 +6311,8 @@ function App() {
   const PAUSA_REFERTO = 3 * 60 * 1000;
 
   const refertoAutomatico = useCallback(async (motivo) => {
+    // Lucchetto: prima della pausa fra due giri, che altrimenti si consumerebbe a vuoto.
+    if (!alComandoPer(`Referto automatico (${motivo})`)) return;
     const ora = Date.now();
     if (ora - refertoAutoRef.current < PAUSA_REFERTO) return;
     // Un referto gia' in corso (lanciato a mano) vale anche per questo giro.
@@ -6303,6 +6480,8 @@ function App() {
     const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
     const {url:sbUrl, key:sbKey} = getSbCreds();
     if (!base || !sbUrl || !sbKey) return;
+    // Lucchetto: l'Info crea contatti da sola. Le aziende restano nel referto (voce 5).
+    if (!alComandoPer(`Info dopo ${motivo}`)) return;
     if (pausaTuttoRef.current) {
       pushLog("warn", `⏸ Info dopo ${motivo}: in pausa, non avviata — le aziende restano nel referto (voce 5)`);
       return;
@@ -8050,7 +8229,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.30</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v6.31</span>
           </div>
           <button className="tab-desktop" onClick={()=>setTab("run")} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:tab==="run"?C.textHi:C.muted,borderBottom:tab==="run"?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
               <span style={{fontSize:11}}>◈</span>Pipeline
@@ -8173,6 +8352,20 @@ function App() {
           </div>
         </div>
       </div>
+
+      {/* Lucchetto: la striscia sta sotto la barra, sempre visibile. Compare solo
+          quando questa pagina NON e' al comando (false) o non ha potuto
+          controllare (null, dopo il primo giro). */}
+      {comando.visto && comando.alComando !== true && (
+        <div style={{flexShrink:0,display:"flex",alignItems:"center",gap:12,padding:"7px 16px",background:"rgba(239,68,68,0.16)",borderBottom:"1px solid rgba(239,68,68,0.5)",color:"#fecaca",fontSize:12,fontWeight:600}}>
+          <span style={{flex:1}}>
+            {comando.alComando === false && comando.altra
+              ? `Grizzly è aperto in un'altra pagina (v${comando.altra.versione}, ${comando.altra.url}, rinnovato ${Math.round(comando.altra.etaSecondi + (Date.now() - comando.vistoIl)/1000)} s fa): qui gli automatismi sono spenti. Le azioni a mano funzionano.`
+              : `Non ho potuto controllare se Grizzly è aperto in un'altra pagina (${comando.motivo}): qui gli automatismi sono spenti. Le azioni a mano funzionano.`}
+          </span>
+          <button onClick={()=>giroLucchettoRef.current?.(true)} title="Scrive il lucchetto con l'id di questa pagina: l'altra se ne accorge al suo giro successivo e diventa secondaria" style={{...BTN.base,...BTN.blu}}>Prendi il comando</button>
+        </div>
+      )}
 
       <div style={{flex:1,overflow:"auto"}}>
 
