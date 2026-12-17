@@ -475,7 +475,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "7.2";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "7.3";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1218,6 +1218,140 @@ const prontaPerFacebook = (az, contattiNostri) => {
 const STATI_CHE_IL_PROFILO_SBLOCCA = ["linkedin_ok","url_ambigua","ricerca_esaurita","nessuno_trovato","linkedin_ko"];
 const statoDopoProfilo = az =>
   STATI_CHE_IL_PROFILO_SBLOCCA.includes(az && az.stato) ? {stato: "contatti_trovati"} : {};
+
+// ── GLI STATI AZIENDA IN CINQUE GRUPPI: INIZIO ───────────────────────────────
+// 17/12/2026 (v7.3, pezzo 3). Decisione 13 di Alberto: «15 stati azienda mostrati in 5 gruppi (database invariato)».
+// ATTENZIONE: i gruppi «te / macchina / finite» di `GRUPPI_STATI` (3/12) sono TRE e restano com'erano: li ESEGUONO test_gruppi_e_classificazioni,
+// test_nessuno_trovato e test_ricerca_esaurita, e dicono «chi aspetta una persona» (le tre code del tab Code). Questi sono un'altra domanda — «a che
+// punto e' l'azienda?» — con i nomi del disegno approvato (documentazione/progetto/interfaccia_mockup.html): Da lavorare · In lavorazione · Ha contatti ·
+// Ferma · Esclusa. Il DATABASE non cambia: lo stato esatto resta quello di sempre e sta nel suggerimento della colonna Stato.
+// Stato per stato (i 19 del CHECK `companies_stato_check`, misurati il 17/12/2026 su 3.979 aziende):
+//   Da lavorare   linkedin_ok (1.151): pagina LinkedIn decisa e su HubSpot, aspetta «Cerca persone»
+//   In lavorazione  nuovo · classificata · settore_aggiornato · sito_updated · linkedin_upd · hubspot_sync (77): la sta lavorando la macchina
+//   Ha contatti   contatti_trovati (1.193) · in_campagna
+//   Ferma         attesa_revisione (11) · sito_mancante (53) · url_ambigua · nessuno_trovato (86) · ricerca_esaurita (1.365) · linkedin_ko (1) · hubspot_errore:
+//                 aspetta una persona, o e' un vicolo cieco senza altra strada automatica
+//   Esclusa       esclusa (28) · nogo · dati_insufficienti (14)
+// UNO STATO CHE NON STA IN NESSUN GRUPPO finisce in «Ferma», non nel vuoto: un'azienda non deve sparire dai filtri perche' qualcuno ha aggiunto uno stato
+// e dimenticato questo elenco (uno stato nuovo si crea in CINQUE posti; qui sarebbe il sesto) — e «Ferma» e' il gruppo che chiede di guardare.
+// test_stati_azienda.js controlla che i 19 stati del CHECK stiano TUTTI in un gruppo dichiarato, uno solo.
+// 17/12/2026 — nomi decisi da Alberto dopo la prova in locale. La prima
+// versione diceva «Da lavorare» 1.151 (linkedin_ok) quando «Cerca persone» non ne
+// avrebbe mandata nessuna, e «Ferma» 1.516 mescolava le 64 che aspettano una
+// persona con 1.452 vicoli ciechi: un gruppo giallo enorme che non chiede niente.
+// Ora «Aspetta te» e' solo cio' che chiede una persona, e uno stato sconosciuto
+// finisce li' (meglio guardarlo che perderlo).
+const GRUPPI_STATO_AZIENDA = [
+  {id:"in_lavorazione", titolo:"In lavorazione", col:"#93c5fd",
+   spiega:"Le sta lavorando la macchina (classificatore, Phantom, sincronizzazione HubSpot).",
+   stati:["nuovo","classificata","settore_aggiornato","sito_updated","linkedin_upd","hubspot_sync"]},
+  {id:"aspetta_te",     titolo:"Aspetta te",     col:"#fcd34d",
+   spiega:"Serve una persona: settore da decidere, sito mancante, URL incerto, pagina LinkedIn non trovata, errore HubSpot (si lavora in Da guardare).",
+   stati:["attesa_revisione","sito_mancante","url_ambigua","linkedin_ko","hubspot_errore"]},
+  {id:"pagina_trovata", titolo:"Pagina trovata", col:"#94a3b8",
+   spiega:"Pagina LinkedIn trovata e confermata. Vanno allo Scraper solo se le regole lo dicono (lo dice «Cerca persone»).",
+   stati:["linkedin_ok"]},
+  {id:"ha_contatti",    titolo:"Ha contatti",    col:"#86efac",
+   spiega:"Persone trovate, o gia' in campagna.",
+   stati:["contatti_trovati","in_campagna"]},
+  {id:"chiusa",         titolo:"Chiusa",         col:"#64748b",
+   spiega:"Nessuna altra strada automatica: ricerca esaurita, nessuno trovato, esclusa, campagna conclusa senza esito, dati insufficienti.",
+   stati:["ricerca_esaurita","nessuno_trovato","esclusa","nogo","dati_insufficienti"]},
+];
+const gruppoAzienda = (stato) =>
+  (GRUPPI_STATO_AZIENDA.find(g => g.stati.includes(stato)) || GRUPPI_STATO_AZIENDA.find(g => g.id === "aspetta_te")).id;
+// ── GLI STATI AZIENDA IN CINQUE GRUPPI: FINE ─────────────────────────────────
+
+// ── CERCA PERSONE: INIZIO ────────────────────────────────────────────────────
+// 17/12/2026 (v7.3, pezzo 3). Decisione 7 di Alberto: UN pulsante «🔎 Cerca persone» che smista per regola — pronta per lo Scraper o pronta per
+// Facebook — e dice quali ha saltato e perche'. Le DUE REGOLE sono quelle vere (`prontaPerLoScraper`, `prontaPerFacebook`): qui non si riscrive
+// nessuna condizione. Questo blocco e' PURO: le regole e le code gli arrivano da fuori, cosi' lo si esegue nel collaudo con le regole estratte dal sorgente.
+//
+// IL MOTIVO SPIEGA, NON DECIDE. Decidono sempre le due regole; `motivoNonPronta` e' null SE E SOLO SE una delle due e' vera (test_cerca_persone.js lo
+// controlla sulle aziende vere). Quando nessuna regola e' vera e nessun motivo noto combacia, il testo e' «non pronta»: mai null, perche' null vuol dire pronta.
+//
+// LE DUE REGOLE NON POSSONO ESSERE VERE INSIEME: lo Scraper vuole una pagina `linkedin.com/company/` nell'indirizzo, Facebook la vieta («la strada e' lo
+// Scraper»). Se un giorno lo fossero, in `smistaCercaPersone` vince lo Scraper (strada piu' ricca) e un collaudo lo segnalerebbe comunque.
+//
+// L'ORDINE dei controlli segue quello delle regole: si dice il PRIMO ostacolo che la regola incontra. Una sola eccezione, voluta: «oltre lead» prima di «HubSpot ha
+// già contatti», perche' chi e' oltre lead ha quasi sempre anche contatti e il primo e' il motivo vero (Costelmec 4868, 17/12: opportunity e 1 contatto).
+const STATI_GIA_LAVORATE = ["contatti_trovati", "nessuno_trovato"];
+const haPaginaAzienda = (url) => /linkedin\.com\/company\//i.test(url || "");
+const motivoNonPronta = (az, c) => {
+  c = c || {};
+  if (c.pronteScraper === true || c.pronteFacebook === true) return null;       // pronta: niente da spiegare
+  if (!az) return "azienda non trovata";
+  const stato = az.stato;
+  if (STATI_GIA_LAVORATE.includes(stato)) return "già lavorata";
+  if (stato === "esclusa") return "esclusa";
+  if (stato === "nogo") return "campagna già conclusa";
+  if (stato === "in_campagna") return "già in campagna";
+  if (stato === "dati_insufficienti") return "dati insufficienti";
+  if (stato === "hubspot_errore") return "errore HubSpot";
+  const hs = az.hs_contatti;
+  const hsNonNoto = hs === null || hs === undefined;                             // tre esiti: «non si sa» non e' «nessuno»
+  const hsHaContatti = !hsNonNoto && Number(hs) > 0;
+  const oltreLead = !!az.hs_lifecyclestage && az.hs_lifecyclestage !== "lead";
+  if (haPaginaAzienda(az.linkedin_url)) {                                        // la strada sarebbe lo Scraper
+    if (stato !== "linkedin_ok") return "pagina LinkedIn non ancora confermata";
+    if (oltreLead) return "oltre lead su HubSpot";
+    if (az.hs_lifecyclestage !== "lead") return "non risulta lead su HubSpot";
+    if (hsNonNoto) return "contatti su HubSpot non noti";
+    if (hsHaContatti) return "HubSpot ha già contatti";
+    return "non pronta";
+  }
+  // niente pagina azienda: la strada sarebbe Facebook
+  if (stato === "url_ambigua") return "pagina LinkedIn da decidere";
+  if (az.facebook_visto_il) return "già guardata da Facebook";
+  if ((az.email_generica || "").trim()) return "ha già un'email";
+  const stradeFinite = stato === "sito_mancante" || (!!az.sito_letto_il && !!az.phantom_esito_il);
+  if (!stradeFinite) return "pagina LinkedIn mancante e ricerca automatica non finita";
+  if (oltreLead) return "oltre lead su HubSpot";                                  // prima di «HubSpot ha già contatti»: e' il motivo piu' preciso (chi e' oltre lead ha quasi sempre anche contatti)
+  if (hsHaContatti) return "HubSpot ha già contatti";
+  if ((c.contattiNostri || 0) > 0) return "ha già contatti nostri";
+  return "non pronta";
+};
+
+// righe: le aziende da smistare. c = {regolaScraper(az), regolaFacebook(az), codaScraper: Set di id GIA' in coda Scraper (OBBLIGATORIO: se non si e' potuto
+// leggere, chi chiama si ferma — non si smista con «forse e' vuota»), contattiNostri(az) -> numero}.
+// «Gia' in coda» si guarda PRIMA delle regole: una coda che non esclude chi c'e' gia' e' un anello (e un secondo timbro rimette a zero la data).
+// Per Facebook il timbro e' `facebook_coda_il`, che sta fra le colonne in memoria; per lo Scraper `scraper_coda_il` NON c'e' e arriva come Set.
+const smistaCercaPersone = (righe, c) => {
+  const scraper = [], facebook = [], saltate = [];
+  const salta = (az, motivo) => saltate.push({id: az.id, nome: az.nome, motivo});
+  for (const az of (righe || [])) {
+    if (c.codaScraper.has(az.id)) { salta(az, "già in coda Scraper"); continue; }
+    if (az.facebook_coda_il)      { salta(az, "già in coda Facebook"); continue; }
+    const pS = !!c.regolaScraper(az), pF = !!c.regolaFacebook(az);
+    if (pS) scraper.push(az.id);
+    else if (pF) facebook.push(az.id);
+    else salta(az, motivoNonPronta(az, {pronteScraper: false, pronteFacebook: false, contattiNostri: c.contattiNostri ? c.contattiNostri(az) : 0}));
+  }
+  const conta = new Map();
+  for (const s of saltate) conta.set(s.motivo, (conta.get(s.motivo) || 0) + 1);
+  const motivi = [...conta.entries()].map(([motivo, n]) => ({motivo, n}))
+    .sort((a, b) => b.n - a.n || a.motivo.localeCompare(b.motivo, "it"));
+  return {scraper, facebook, saltate, motivi};
+};
+
+// Il testo dell'unica conferma. `ambito` dice su cosa si e' lavorato: «le 12 selezionate» o «tutte le 3.979 aziende in vista».
+const riepilogoCercaPersone = (esito, ambito) => {
+  const righe = [
+    `${ambito}`,
+    "",
+    `${esito.scraper.length} allo Scraper · ${esito.facebook.length} a Facebook · ${esito.saltate.length} saltate`,
+  ];
+  if (esito.motivi.length) {
+    righe.push("", "Saltate, per motivo:");
+    const MAX = 8;
+    esito.motivi.slice(0, MAX).forEach(m => righe.push(`   ${m.n} — ${m.motivo}`));
+    if (esito.motivi.length > MAX) righe.push(`   …e altre ${esito.motivi.slice(MAX).reduce((s, m) => s + m.n, 0)} per altri ${esito.motivi.length - MAX} motivi`);
+  }
+  righe.push("", "Scrive in archivio le code (reversibile). Non parte nessun invio: lo Scraper e l'estensione Facebook si avviano a mano.", "", "Procedo?");
+  return righe.join("\n");
+};
+// ── CERCA PERSONE: FINE ──────────────────────────────────────────────────────
+
 // Un SUGGERIMENTO di nome dall'indirizzo del profilo, da controllare sul
 // profilo vero. Solo se l'indirizzo e' fatto di due o tre parole che non sono
 // della ditta: «roberto-leto-81a677163» → Roberto Leto; «ascensori-luciano-
@@ -2032,7 +2166,7 @@ function App() {
   // dopo quella dichiarazione — vedi «specchio di contattiRun».
   const contattiRowsRef = React.useRef([]);
   const [importSelected, setImportSelected] = useState(new Set());
-  const [importStatoFilter, setImportStatoFilter] = useState(new Set()); // filtro stati Ricerca Aziende — vuoto = mostra tutto
+  const [importStatoFilter, setImportStatoFilter] = useState(new Set()); // filtro Aziende — vuoto = mostra tutto. Dalla v7.3 contiene gli id dei CINQUE GRUPPI (GRUPPI_STATO_AZIENDA), non i 15 stati: chi lo azzera con `new Set()` (Pronte, Da elenco, vaiPronte…) funziona come prima
   const [importSearch, setImportSearch] = useState(""); // ricerca libera in Ricerca Aziende
   // Due cose distinte, prima governate da un unico pulsante:
   //   importTutteRun → l'ambito: tutto il database invece della sola run corrente
@@ -2067,6 +2201,18 @@ function App() {
   // Il gruppo «Finite» parte chiuso: sono la maggioranza delle righe e non
   // chiedono niente. Si apre da solo se uno dei suoi stati e' acceso.
   const [finiteAperte, setFiniteAperte] = useState(false);
+  // Il menu «⚙ Sistema» della scheda Aziende (v7.3). Si chiude al clic fuori, con Esc, e quando si cambia scheda. Un menu che resta aperto da solo copre la tabella.
+  const [sistemaAperto, setSistemaAperto] = useState(false);
+  const sistemaRef = useRef(null);
+  useEffect(() => {
+    if (!sistemaAperto) return;
+    const fuori = e => { if (sistemaRef.current && !sistemaRef.current.contains(e.target)) setSistemaAperto(false); };
+    const esc   = e => { if (e.key === "Escape") setSistemaAperto(false); };
+    document.addEventListener("mousedown", fuori);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", fuori); document.removeEventListener("keydown", esc); };
+  }, [sistemaAperto]);
+  useEffect(() => { setSistemaAperto(false); }, [tab]);
   const [importTutteRun, setImportTutteRun] = useState(() => {
     try { return localStorage.getItem("grizzly_filtro_tutte_run") === "1"; } catch { return false; }
   });
@@ -2145,6 +2291,14 @@ function App() {
   // un filtro sbagliato dentro quel join farebbe sparire righe dalla tabella,
   // e sarebbe un danno molto peggiore del problema che risolve.
   const dominiPerAziendaRef = useRef(new Map());
+  // 17/12/2026 — la mappa sta in un ref e la sua lettura fallisce in silenzio
+  // (catch vuoto): una mappa vuota diceva «0 contatti nostri» e le regole
+  // davano per pronte aziende che un contatto nostro ce l'hanno gia'. Visto in
+  // locale: «Pronte per Facebook (16)» mentre la Riserva diceva 0 — erano 16
+  // aziende con l'Info gia' inviata (es. G & G 3393, ALVE 4609). Ora si sa se e'
+  // stata letta, e il tick ridisegna i conteggi quando arriva.
+  const nostriContattiLettiRef = React.useRef(false);
+  const [, setMappaContattiTick] = useState(0);
   const nostriContattiRef = React.useRef(new Map());
   const nostrePersoneRef  = React.useRef(new Map());
 
@@ -2206,7 +2360,7 @@ function App() {
     (!importPronteScraper || ePronta(r)) &&
     (!importPronteFacebook || ePerFacebook(r)) &&
     (!importDominiDiscordi || dominiDiscordi(r)) &&
-    (importStatoFilter.size === 0 || importStatoFilter.has(r.stato)) &&
+    (importStatoFilter.size === 0 || importStatoFilter.has(gruppoAzienda(r.stato))) &&   // v7.3: nel Set stanno gli id dei GRUPPI (aspetta_te, chiusa…), non gli stati
     (!importSettoreFilter || (importSettoreFilter === "__vuoto__" ? !r.settore : r.settore === importSettoreFilter)) &&
     (!importConfFilter    || (importConfFilter    === "__vuoto__" ? !r.settore_confidenza : r.settore_confidenza === importConfFilter)) &&
     cercaInRiga(r, importSearch)
@@ -5150,6 +5304,41 @@ function App() {
     setTab("aziende"); // v7.1: vedi sopra, la lista importata e' la scheda Aziende
   };
 
+  // «NUOVA RUN» — il corpo del pulsante di Regia, spostato qui INVARIATO (17/12/2026, v7.3) perche' lo chiamano due pulsanti: «Nuova Run» in Regia e
+  // «📥 Carica lista» in Aziende. Fa quello che ha sempre fatto: se c'e' una run attiva chiede conferma, poi AZZERA lo stato (fasi, log, run, `pipeline_state`)
+  // e mostra il caricamento file/inserimento manuale. Solo `messaggio` cambia da chi chiama: la conferma deve dire la verita' su cosa succede.
+  const nuovaRun = async (messaggio) => {
+    if(runAttivo&&runId&&!await customConfirm(messaggio)) return;
+    // Blocca subito tutti gli auto-start per evitare race condition durante l'init
+    runInitializingRef.current = true;
+    autoNuovoFiringRef.current = true;
+    autoPhantomFiringRef.current = true;
+    setPausaClassificatore(false); // nuova run = ripartenza esplicita, la pausa decade
+    setTab("regia"); // v7.1: resta in Regia, dove sta la dropzone
+    ignoredRunIdRef.current = runId;
+    setDropzoneMode(true);
+    setLog([]); setExecs([]);
+    setUrls(DEFAULT_URLS.map(u=>({...u,stato:"pending"})));
+    setErrori(DEFAULT_ERRORI.map(e=>({...e,stato:"aperto"})));
+    setCsvFile(null); setRunId(null); setRunStart(null);
+    setFasi(FASI_INIT.map(f=>f.id==="import"?{...f,stato:"in_corso",dettaglio:"Azzeramento in corso..."}:{...f}));
+    setRunAttivo(true);
+    localStorage.removeItem("grizzly_run");
+    const {url: sbUrl, key: sbKey} = getSbCreds();
+    if (sbUrl && sbKey) {
+      try { await fetch(`${sbUrl}/rest/v1/pipeline_state?fase=neq.null`, {method:"DELETE", headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`}}); } catch(e){}
+      // Segnala stop al classificatore in corso (se presente)
+      try { await fetch(`${sbUrl}/rest/v1/settings?on_conflict=chiave`, {method:"POST", headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`,"Content-Type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"}, body:JSON.stringify({chiave:"stop_classificatore",valore:"true",aggiornato_il:new Date().toISOString()})}); } catch(e){}
+    }
+    pushLog("ok","✓ Run azzerata");
+    // Sblocca guard auto-start dopo 10s (abbondanti per il pulizia Make)
+    setTimeout(() => {
+      runInitializingRef.current = false;
+      autoNuovoFiringRef.current = false;
+      autoPhantomFiringRef.current = false;
+    }, 10000);
+  };
+
   const openImportDati = async (sinceTs, silent=false) => {
     // I refresh automatici (silent) non devono ricaricare la tabella mentre
     // si sta selezionando o modificando. Un aggiornamento chiesto a mano
@@ -5249,6 +5438,8 @@ function App() {
       }
       nostriContattiRef.current = tutti;
       nostrePersoneRef.current  = persone;
+      nostriContattiLettiRef.current = true;
+      setMappaContattiTick(t => t + 1);
     } catch(e) {}
   };
 
@@ -6895,6 +7086,27 @@ function App() {
     setImportSelected(new Set());
   }, [importSelected, getSbCreds, customConfirm, pushLog, showToast]);
 
+  // LA SCRITTURA DELLE CODE, UNA VOLTA SOLA (17/12/2026, v7.3). Prima stava copiata dentro `mettiInCodaScraper` e `mettiInCodaFacebook`; ora la usano
+  // anche i due pulsanti «Forza…» del menu Sistema e «Cerca persone»: tre strade, un solo PATCH. `campo` e' il timbro della coda
+  // (`scraper_coda_il` o `facebook_coda_il`). Lancia un errore se la scrittura non riesce: chi chiama decide cosa dire.
+  // A BLOCCHI DI 100 id (come `sbCancellaABlocchi`): con «Cerca persone» su centinaia di aziende un solo `id=in.(...)` supererebbe i duemila caratteri
+  // dell'indirizzo e il server potrebbe rifiutarlo (13/10/2026, 108 contatti su ~300). Sotto i 100 id e' un PATCH solo, identico a prima. Si ferma al primo
+  // blocco rifiutato e dice quanti ne ha scritti.
+  const scriviCodaAziende = async (campo, ids) => {
+    const {url:sbUrl, key:sbKey} = getSbCreds();
+    if (!sbUrl || !sbKey) throw new Error("Supabase non configurato");
+    const adesso = new Date().toISOString();
+    for (let i = 0; i < ids.length; i += 100) {
+      const blocco = ids.slice(i, i + 100);
+      const r = await fetch(`${sbUrl}/rest/v1/companies?id=in.(${blocco.join(",")})`, {
+        method:"PATCH",
+        headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=minimal"},
+        body: JSON.stringify({[campo]: adesso})
+      });
+      if (!r.ok && r.status !== 204) throw new Error(`HTTP ${r.status}${i ? ` dopo ${i} scritte su ${ids.length}` : ""}`);
+    }
+  };
+
   // Lo Scraper, lasciando vuota la casella Company, si caricava da solo le
   // prime 200 aziende in `linkedin_ok`: il blocco lo sceglieva lui e qualunque
   // filtro impostato qui — settore, fatturato, regione — veniva ignorato.
@@ -6917,12 +7129,7 @@ function App() {
     if (!sbUrl || !sbKey) { showToast("⚠ Supabase non configurato"); return; }
     const ids = buoni.map(r => r.id);
     try {
-      const r = await fetch(`${sbUrl}/rest/v1/companies?id=in.(${ids.join(",")})`, {
-        method:"PATCH",
-        headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=minimal"},
-        body: JSON.stringify({scraper_coda_il: new Date().toISOString()})
-      });
-      if (!r.ok && r.status !== 204) throw new Error(`HTTP ${r.status}`);
+      await scriviCodaAziende("scraper_coda_il", ids);
       showToast(`✓ ${buoni.length} aziende in coda per lo Scraper`);
       pushLog("ok", `⧉ ${buoni.length} aziende messe in coda per lo Scraper${scarti ? ` — ${scarti} saltate (pagina LinkedIn mancante o non valida)` : ""}. Apri lo Scraper e premi Avvia lasciando vuota la casella Company.`);
       fetchQueueCounts();
@@ -6939,6 +7146,9 @@ function App() {
   // contano e si dicono, non si scartano in silenzio.
   const mettiInCodaFacebook = async () => {
     if (importSelected.size === 0) { showToast("⚠ Nessuna azienda selezionata"); return; }
+    // 17/12/2026: senza la mappa dei contatti nostri la regola vedrebbe 0
+    // ovunque (vedi nostriContattiLettiRef): non si mette in coda.
+    if (!nostriContattiLettiRef.current) { showToast("✕ Contatti per azienda non ancora letti: premi ⟳ Aggiorna"); return; }
     const sel = importDati.rows.filter(r => importSelected.has(r.id));
     const buoni  = sel.filter(ePerFacebook);
     const scarti = sel.length - buoni.length;
@@ -6950,18 +7160,94 @@ function App() {
     if (!sbUrl || !sbKey) { showToast("⚠ Supabase non configurato"); return; }
     const ids = buoni.map(r => r.id);
     try {
-      const r = await fetch(`${sbUrl}/rest/v1/companies?id=in.(${ids.join(",")})`, {
-        method:"PATCH",
-        headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=minimal"},
-        body: JSON.stringify({facebook_coda_il: new Date().toISOString()})
-      });
-      if (!r.ok && r.status !== 204) throw new Error(`HTTP ${r.status}`);
+      await scriviCodaAziende("facebook_coda_il", ids);
       showToast(`✓ ${buoni.length} aziende in coda per Facebook`);
       pushLog("ok", `📘 ${buoni.length} aziende messe in coda per Facebook${scarti ? ` — ${scarti} saltate (non pronte)` : ""}. Nell'estensione, tab 📘 Facebook, premi «Carica coda».`);
     } catch(e) {
       showToast("✕ Errore scrittura coda Facebook");
       pushLog("error", `✕ Coda Facebook: ${e.message} — la migration v40 è applicata?`);
     }
+  };
+
+  // «🔎 CERCA PERSONE» — 17/12/2026 (v7.3, pezzo 3, decisione 7 di Alberto). UN pulsante al posto di «In coda Scraper» + «In coda Facebook»: per le aziende
+  // selezionate (o, senza selezione, per tutte quelle in vista) sceglie la strada con le DUE REGOLE VERE (`ePronta` → Scraper, `ePerFacebook` → Facebook), salta
+  // chi e' gia' in coda, e chiede UNA conferma con il riepilogo (`riepilogoCercaPersone`). Scrive con la stessa funzione dei due pulsanti vecchi.
+  // Il pulsante vecchio non scompare: sta in Sistema come «Forza…» perche' lo Scraper, da li', guarda solo che la pagina LinkedIn sia valida.
+  // La coda dello Scraper (`scraper_coda_il`) NON e' fra le colonne in memoria (non si aggiunge peso a una lettura da ~4.000 righe per questo): si legge
+  // adesso, SOLO gli id in coda (di solito zero, al massimo qualche centinaio), una volta per clic. TRE ESITI: se la lettura fallisce NON si smista —
+  // «non ho potuto leggere la coda» non e' «la coda e' vuota», e smistare cosi' rimetterebbe a zero la data di chi e' gia' in coda.
+  const cercaPersone = async () => {
+    const daSelezione = importSelected.size > 0;
+    // 17/12/2026 — Alberto: «solo le pronte». Senza selezione non si lavora piu'
+    // su tutte le aziende in vista (la conferma diceva «tutte 3979» e sembrava
+    // un'operazione enorme) ma solo su quelle che le regole danno per pronte,
+    // contate sull'archivio INTERO: con la sola run corrente in memoria non si
+    // sa quante siano, quindi prima si carica tutto.
+    if (!daSelezione && !(importTutteRunRef.current && importDati.open && !importDati.loading)) {
+      importTutteRunRef.current = true; setImportTutteRun(true);
+      await openImportDati(null);
+      showToast("Ho caricato tutto l'archivio: guarda il numero delle pronte e premi di nuovo");
+      return;
+    }
+    const righe = daSelezione ? importDati.rows.filter(r => importSelected.has(r.id))
+                              : importDati.rows.filter(r => ePronta(r) || ePerFacebook(r));
+    if (!righe.length) { showToast(daSelezione ? "⚠ Nessuna azienda da smistare" : "⚠ Nessuna azienda pronta nell'archivio"); return; }
+    // Senza la mappa dei contatti nostri le due regole vedrebbero 0 ovunque e
+    // smisterebbero aziende che hanno gia' gente nostra: non si smista.
+    if (!nostriContattiLettiRef.current) {
+      showToast("✕ Non ho ancora letto i contatti delle aziende: non smisto");
+      pushLog("error", "✕ Cerca persone: contatti per azienda non letti (premi ⟳ Aggiorna e riprova) — non ho smistato niente");
+      return;
+    }
+    const {url:sbUrl, key:sbKey} = getSbCreds();
+    if (!sbUrl || !sbKey) { showToast("⚠ Supabase non configurato"); return; }
+    let codaScraper;
+    try {
+      codaScraper = new Set();
+      for (let off = 0;; off += 1000) {
+        const r = await fetch(`${sbUrl}/rest/v1/companies?select=id&scraper_coda_il=not.is.null&order=id.asc&limit=1000&offset=${off}`,
+          {headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`}});
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const b = await r.json();
+        b.forEach(x => codaScraper.add(x.id));
+        if (b.length < 1000) break;
+      }
+    } catch(e) {
+      showToast("✕ Non ho potuto leggere la coda dello Scraper: non smisto");
+      pushLog("error", `✕ Cerca persone: coda Scraper non leggibile (${e.message}) — non ho smistato niente`);
+      return;
+    }
+    const esito = smistaCercaPersone(righe, {
+      regolaScraper: ePronta, regolaFacebook: ePerFacebook, codaScraper,
+      contattiNostri: az => nostriContattiRef.current.get(az.id) || 0,
+    });
+    const motiviTesto = esito.motivi.map(m => `${m.n} ${m.motivo}`).join(" · ");
+    if (!esito.scraper.length && !esito.facebook.length) {
+      showToast(`⚠ Nessuna delle ${righe.length} aziende e' pronta`);
+      pushLog("warn", `🔎 Cerca persone: nessuna pronta su ${righe.length} — saltate: ${motiviTesto}`);
+      return;
+    }
+    const ambito = daSelezione ? `Sulle ${righe.length} aziende selezionate.` : `Nessuna selezione: sulle ${righe.length} aziende in vista.`;
+    if (!await customConfirm(riepilogoCercaPersone(esito, ambito))) return;
+    const scritte = {scraper: 0, facebook: 0}, errori = [];
+    if (esito.scraper.length) {
+      try { await scriviCodaAziende("scraper_coda_il", esito.scraper); scritte.scraper = esito.scraper.length; }
+      catch(e) { errori.push(`Scraper: ${e.message}`); }
+    }
+    if (esito.facebook.length) {
+      try { await scriviCodaAziende("facebook_coda_il", esito.facebook); scritte.facebook = esito.facebook.length; }
+      catch(e) { errori.push(`Facebook: ${e.message}`); }
+    }
+    if (scritte.scraper) fetchQueueCounts();
+    if (errori.length) {
+      showToast("✕ Errore scrittura coda");
+      pushLog("error", `✕ Cerca persone: ${errori.join(" · ")} — in coda: ${scritte.scraper} allo Scraper, ${scritte.facebook} a Facebook`);
+      return;
+    }
+    showToast(`✓ ${scritte.scraper} allo Scraper · ${scritte.facebook} a Facebook`);
+    pushLog("ok", `🔎 Cerca persone: ${scritte.scraper} allo Scraper · ${scritte.facebook} a Facebook · ${esito.saltate.length} saltate${motiviTesto ? ` (${motiviTesto})` : ""}.` +
+      (scritte.scraper ? " Scraper: aprilo e premi Avvia lasciando vuota la casella Company." : "") +
+      (scritte.facebook ? " Facebook: nell'estensione, tab 📘 Facebook, premi «Carica coda»." : ""));
   };
 
   // Cancella a blocchi, controllando ogni risposta.
@@ -8477,7 +8763,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.2</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.3</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -8612,7 +8898,7 @@ function App() {
           // la lista aziende e' l'archivio intero solo con la vista «Tutte» e a lettura finita; la regola «contatti nostri»
           // (nostriContattiRef) si carica dopo la lista: finche' e' vuota «pronta per Facebook» sarebbe sovrastimata.
           aziende: {rows: importDati.rows, completa: importTutteRun && importDati.open && !importDati.loading,
-                    contattiCaricati: nostriContattiRef.current.size > 0, prontaScraper: ePronta, prontaFacebook: ePerFacebook},
+                    contattiCaricati: nostriContattiLettiRef.current, prontaScraper: ePronta, prontaFacebook: ePerFacebook},
           // 17/12 (v7.2): «da guardare» per la barra = il PASSO «guardare», cosi' il numero della barra e quello della casella in Persone
           // sono lo stesso (prima la barra escludeva solo gli inviati; ora anche i fermi: un ⚠ su uno scartato o su un invio fallito non chiede niente).
           // `completa` (v7.2, secondo giro): VERO solo se l'ULTIMA lettura andata a buon fine copre tutte le run per gli stati aperti, cioe' e' stata
@@ -8883,9 +9169,14 @@ function App() {
                           <button onClick={()=>setSelezionaDaElenco({testo:"", esito:null, dove:"aziende"})}
                             title="Incolla un elenco di id azienda (da una query) e seleziona quelle righe"
                             style={{fontSize:10,fontWeight:700,color:"#a7f3d0",background:"rgba(16,185,129,0.12)",border:"1px solid rgba(16,185,129,0.3)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>⌸ Da elenco</button>
-                          {importSelected.size>0&&<button onClick={rilanciClassificatoreSelezionate} style={{fontSize:10,fontWeight:700,color:"#93c5fd",background:"rgba(59,130,246,0.12)",border:"1px solid rgba(59,130,246,0.3)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>🏷 Classifica ({importSelected.size})</button>}
-                          {importSelected.size>0&&<button onClick={rigeneraIcebreakerSelezionate} title="Rigenera solo la descrizione commerciale, senza toccare il settore"
-                            style={{fontSize:10,fontWeight:700,color:"#c4b5fd",background:"rgba(167,139,250,0.12)",border:"1px solid rgba(167,139,250,0.35)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>✍ Icebreaker ({importSelected.size})</button>}
+                          {/* 17/12/2026 (v7.3, pezzo 3) — LA BARRA DI AZIENDE RIORDINATA (decisioni 7, 10 e 13 di Alberto). Prima: nove pulsanti d'azione in fila, ognuno
+                              comparso solo con una selezione. Ora: «📥 Carica lista» e «🔎 Cerca persone» in vista, tutto il lavoro di servizio nel menu «⚙ Sistema»,
+                              «🗑 Elimina» rosso e staccato. Ogni voce del menu mantiene il suo colore, il suo onClick, la sua conferma: cambia dove sta, non cosa fa.
+                              Il suo stato «disabilitato» e' quello di prima: le voci che prima comparivano solo con una selezione ora ci sono sempre ma spente senza. */}
+                          {/* 17/12/2026 — «📥 Carica lista» TOLTO da qui su richiesta di Alberto dopo la prova:
+                              oggi fa una «Nuova Run» e azzera lo stato della run, troppo pericoloso accanto ai
+                              pulsanti di tutti i giorni. Il caricamento resta in Regia; torna qui con i lotti
+                              (pezzo 5), quando caricare non azzerera' piu' niente. */}
                           {icebreakerRun&&(
                             <span style={{display:"inline-flex",alignItems:"center",gap:6,fontSize:10,fontWeight:700,color:"#c4b5fd"}}>
                               ✍ {icebreakerRun.fatti}/{icebreakerRun.totale}
@@ -8893,18 +9184,65 @@ function App() {
                                 style={{fontSize:9,fontWeight:700,color:"#fca5a5",background:"rgba(239,68,68,0.12)",border:"1px solid rgba(239,68,68,0.3)",borderRadius:3,padding:"1px 6px",cursor:"pointer"}}>⏹ Ferma</button>
                             </span>
                           )}
-                          {importSelected.size>0&&<button onClick={cercaEmailAziendali} title="Cerca l'indirizzo email sul sito delle aziende selezionate" style={{fontSize:10,fontWeight:700,color:"#67e8f9",background:"rgba(6,182,212,0.12)",border:"1px solid rgba(6,182,212,0.3)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>✉ Cerca info ({importSelected.size})</button>}
-                          {importSelected.size>0&&<button onClick={sincronizzaSelezionateHubspot} title="Manda queste aziende allo scenario HubSpot, qualunque sia il loro stato" style={{fontSize:10,fontWeight:700,color:"#5eead4",background:"rgba(20,184,166,0.12)",border:"1px solid rgba(20,184,166,0.3)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>⇪ Aziende a HubSpot ({importSelected.size})</button>}
-                          {importSelected.size>0&&<button onClick={rilanciPhantomSelezionate} style={{fontSize:10,fontWeight:700,color:"#86efac",background:"rgba(34,197,94,0.12)",border:"1px solid rgba(34,197,94,0.3)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>🔄 Phantom ({importSelected.size})</button>}
-                          {importSelected.size>0&&<button onClick={mettiInCodaScraper} title="Mette queste aziende nella coda dello Scraper: aprendolo e premendo Avvia lavorera' esattamente queste, invece di prendersi da solo un blocco da 200"
-                            style={{fontSize:10,fontWeight:700,color:"#fdba74",background:"rgba(249,115,22,0.12)",border:"1px solid rgba(249,115,22,0.35)",borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>⧉ In coda Scraper ({importSelected.size})</button>}
-                          {importSelected.size>0&&<button onClick={mettiInCodaFacebook} title="Mette nella coda Facebook dell'estensione le selezionate che sono pronte: nel tab 📘 Facebook premi «Carica coda». Scrive in archivio, reversibile."
-                            style={{...BTN.base,...BTN.blu,fontSize:10,padding:"2px 8px",whiteSpace:"nowrap"}}>📘 In coda Facebook ({importDati.rows.filter(r=>importSelected.has(r.id)&&ePerFacebook(r)).length})</button>}
-                          {importSelected.size>0&&<button onClick={timbraDominiOk} title="Segna come guardati i domini email discordi delle aziende selezionate: non compariranno più nel filtro né nel referto"
-                            style={{...BTN.base,...BTN.blu,fontSize:10,padding:"2px 8px",whiteSpace:"nowrap"}}>✓ Domini ok ({importDati.rows.filter(r=>importSelected.has(r.id)&&dominiDiscordi(r)).length})</button>}
-                          {importSelected.size>0&&<button onClick={timbraPaginaOk} title="Segna come giusta la pagina LinkedIn delle aziende selezionate che il referto segnala: non le segnalera' piu'"
-                            style={{...BTN.base,...BTN.blu,fontSize:10,padding:"2px 8px",whiteSpace:"nowrap"}}>✓ Pagina ok ({importDati.rows.filter(r=>importSelected.has(r.id)&&paginaDiscorde(r)).length})</button>}
-                          <button onClick={deleteImportSelected} style={{fontSize:10,fontWeight:700,color:"#fff",color:C.accent,background:C.accentDim,border:`1px solid rgba(59,130,246,.3)`,borderRadius:3,padding:"2px 8px",cursor:"pointer",whiteSpace:"nowrap"}}>🗑 {importSelected.size>0?`Elimina (${importSelected.size})`:"Elimina"}</button>
+                          <button onClick={cercaPersone}
+                            title={"Per ogni azienda sceglie la strada con le regole vere: pagina LinkedIn aziendale → coda Scraper; niente pagina, niente email, ricerca automatica finita → coda Facebook.\nSalta chi è già in coda e dice perché ha saltato le altre. Con una selezione lavora su quelle, senza selezione su tutte le aziende in vista. Una sola conferma. Scrive in archivio, reversibile; non parte nessun invio."}
+                            style={{...BTN.base,...BTN.blu,fontSize:10,padding:"2px 8px"}}>🔎 Cerca persone ({importSelected.size>0 ? importSelected.size+" selezionate"
+                              : (!nostriContattiLettiRef.current || !(importTutteRun && importDati.open && !importDati.loading)) ? "— pronte"
+                              : importDati.rows.filter(r => ePronta(r) || (ePerFacebook(r) && !r.facebook_coda_il)).length+" pronte"})</button>
+                          <span ref={sistemaRef} style={{position:"relative",display:"inline-flex"}}>
+                            <button onClick={()=>setSistemaAperto(a=>!a)} aria-haspopup="menu" aria-expanded={sistemaAperto}
+                              title="Azioni di servizio sulle aziende selezionate: classificazione, icebreaker, ricerca email sul sito, timbri, HubSpot, Phantom, e i due «Forza» che saltano le regole."
+                              style={{...BTN.base,...(sistemaAperto?BTN.grigioOn:BTN.grigio),fontSize:10,padding:"2px 8px"}}>⚙ Sistema ▾</button>
+                            {sistemaAperto&&(()=>{
+                              const sel = importSelected.size;
+                              const righeSel = importDati.rows.filter(r=>importSelected.has(r.id));
+                              const stileVoce = (col, spento) => ({display:"block",width:"100%",textAlign:"left",padding:"5px 10px",fontSize:10,fontWeight:700,background:"transparent",border:"none",
+                                borderLeft:"2px solid "+(spento?"#334155":col),borderRadius:3,whiteSpace:"nowrap",cursor:spento?"default":"pointer",color:spento?"#64748b":col});
+                              const voce = (k, {label, tip, onClick, col}) => {
+                                const spento = sel===0;
+                                return (
+                                  <button key={k} role="menuitem" disabled={spento}
+                                    onClick={onClick}
+                                    title={spento ? "Seleziona prima delle aziende.\n\n"+tip : tip}
+                                    style={stileVoce(col, spento)}>{label}</button>
+                                );
+                              };
+                              const titolo = t => <div style={{fontSize:9,fontWeight:700,letterSpacing:".06em",textTransform:"uppercase",color:"#64748b",padding:"6px 10px 2px"}}>{t}</div>;
+                              return (
+                                <div role="menu" onClick={e=>{ if (e.target.closest && e.target.closest("button:not([disabled])")) setSistemaAperto(false); }}
+                                  style={{position:"absolute",top:"100%",right:0,marginTop:4,zIndex:30,minWidth:300,padding:4,display:"flex",flexDirection:"column",gap:1,
+                                  background:"#0d1117",border:"1px solid "+C.border,borderRadius:6,boxShadow:"0 8px 24px rgba(0,0,0,0.5)"}}>
+                                  {voce("classifica",{label:"🏷 Classifica ("+sel+")", col:"#93c5fd", onClick:rilanciClassificatoreSelezionate,
+                                    tip:"Rilancia il classificatore sulle aziende selezionate."})}
+                                  {voce("icebreaker",{label:"✍ Icebreaker ("+sel+")", col:"#c4b5fd", onClick:rigeneraIcebreakerSelezionate,
+                                    tip:"Rigenera solo la descrizione commerciale, senza toccare il settore"})}
+                                  {voce("emailsito",{label:"✉ Cerca email sul sito ("+sel+")", col:"#67e8f9", onClick:cercaEmailAziendali,
+                                    tip:"Cerca l'indirizzo email sul sito delle aziende selezionate"})}
+                                  {titolo("Timbri")}
+                                  {/* I due timbri restano pulsanti BTN.blu scritti per esteso (scrivono in archivio, si disfano): i collaudi test_pagina_discorde e test_domini_discordi difendono proprio questo, colore e conteggio. */}
+                                  <button key="paginaok" role="menuitem" onClick={timbraPaginaOk} disabled={sel===0}
+                                    style={{...BTN.base,...BTN.blu,...stileVoce(BTN.blu.color, sel===0)}}
+                                    title={(sel===0?"Seleziona prima delle aziende.\n\n":"")+"Segna come giusta la pagina LinkedIn delle aziende selezionate che il referto segnala: non le segnalera' piu'"}>✓ Pagina ok ({importDati.rows.filter(r=>importSelected.has(r.id)&&paginaDiscorde(r)).length})</button>
+                                  <button key="dominiok" role="menuitem" onClick={timbraDominiOk} disabled={sel===0}
+                                    style={{...BTN.base,...BTN.blu,...stileVoce(BTN.blu.color, sel===0)}}
+                                    title={(sel===0?"Seleziona prima delle aziende.\n\n":"")+"Segna come guardati i domini email discordi delle aziende selezionate: non compariranno più nel filtro né nel referto"}>✓ Domini ok ({importDati.rows.filter(r=>importSelected.has(r.id)&&dominiDiscordi(r)).length})</button>
+                                  {titolo("Solo se serve")}
+                                  {voce("hubspot",{label:"⇪ Aziende a HubSpot ("+sel+")", col:"#5eead4", onClick:sincronizzaSelezionateHubspot,
+                                    tip:"Manda queste aziende allo scenario HubSpot, qualunque sia il loro stato"})}
+                                  {voce("phantom",{label:"🔄 Phantom ("+sel+")", col:"#86efac", onClick:rilanciPhantomSelezionate,
+                                    tip:"Rilancia Phantom (ricerca della pagina LinkedIn) sulle aziende selezionate."})}
+                                  {titolo("Forza — saltano le regole di «Cerca persone»")}
+                                  {voce("forzascraper",{label:"⧉ Forza in coda Scraper ("+sel+")", col:"#fdba74", onClick:mettiInCodaScraper,
+                                    tip:"SALTA LE REGOLE. Mette nella coda dello Scraper tutte le selezionate che hanno una pagina LinkedIn aziendale valida, anche se «Cerca persone» non le darebbe per pronte (per esempio con gente su HubSpot). Aprendolo e premendo Avvia lavorerà esattamente queste, invece di prendersi da solo un blocco da 200."})}
+                                  {voce("forzafacebook",{label:"📘 Forza in coda Facebook ("+righeSel.filter(ePerFacebook).length+")", col:BTN.blu.color, onClick:mettiInCodaFacebook,
+                                    tip:"NON SMISTA. Mette nella coda Facebook dell'estensione le selezionate che passano la regola «pronte per Facebook», anche se sono già in coda (la data si rimette a oggi) o se avrebbero la strada dello Scraper. Nel tab 📘 Facebook premi «Carica coda». Scrive in archivio, reversibile."})}
+                                </div>
+                              );
+                            })()}
+                          </span>
+                          <span aria-hidden="true" style={{alignSelf:"stretch",width:1,background:C.border,margin:"0 6px"}}/>
+                          <button onClick={deleteImportSelected} title="Cancella dall'archivio le aziende selezionate. ATTENZIONE: senza selezione cancella TUTTE le aziende caricate in tabella. Non si disfa; chiede conferma."
+                            style={{...BTN.base,...BTN.rosso,fontSize:10,padding:"2px 8px"}}>🗑 {importSelected.size>0?`Elimina (${importSelected.size})`:"Elimina"}</button>
                           <button onClick={()=>openImportDati(runStart)} style={{fontSize:10,color:C.accent,background:C.accentDim,border:`1px solid rgba(59,130,246,.3)`,borderRadius:3,padding:"2px 8px",cursor:"pointer"}}>⟳ Aggiorna</button>
                           <button onClick={()=>setImportFullscreen(f=>!f)} style={{fontSize:10,color:C.muted,background:"transparent",border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 8px",cursor:"pointer"}} title={importFullscreen?"Esci da schermo intero":"Schermo intero"}>{importFullscreen?"⤡":"⤢"}</button>
                         </div>
@@ -8993,63 +9331,47 @@ function App() {
                         ];
                         return (
                           <div style={{display:"flex",flexWrap:"wrap",gap:5,padding:"6px 14px",borderBottom:`1px solid rgba(59,130,246,0.15)`,background:"rgba(59,130,246,0.03)"}}>
-                            {/* I CHIP IN TRE GRUPPI — 3/12/2026 (GRUPPI_STATI).
-                                «Aspettano te» mostra il conteggio anche a zero: e'
-                                il numero che risponde a «c'e' qualcosa da fare?», e
-                                zero e' una risposta. Gli altri gruppi tacciono gli
-                                stati vuoti, come prima. */}
-                            {GRUPPI_STATI.map(g=>{
-                              const chip = STATI_FILTRO.filter(x=>gruppoDiStato(x.k)===g.id);
-                              const pill = ({k,label,col,desc}) => {
-                                const cnt = importDati.rows.filter(r=>r.stato===k).length;
-                                if(cnt===0 && g.id!=="te") return null;
-                              const on = importStatoFilter.has(k);
-                              // Il significato viene PRIMA dell'istruzione: chi si
-                              // ferma sul pulsante di solito vuole sapere cos'e'
-                              // quello stato, non come si accende un filtro.
-                              return (
-                                <button key={k} onClick={()=>setImportStatoFilter(prev=>{const n=new Set(prev);on?n.delete(k):n.add(k);return n;})}
-                                  title={`${k} — ${desc||""}\n\n${on?`Clicca per togliere "${label}" dal filtro`:`Clicca per aggiungere "${label}" al filtro — se ne possono accendere piu' di uno`}`}
-                                  style={{display:"flex",alignItems:"center",gap:5,padding:"3px 9px",borderRadius:5,border:`1px solid ${on?col:"rgba(148,163,184,0.2)"}`,background:on?`${col}18`:"transparent",color:on?col:"#64748b",cursor:"pointer",fontSize:10,fontWeight:on?700:400,transition:"all .12s"}}>
-                                  {/* La casella dice che la scelta e' multipla: senza,
-                                      questi pill sembrano alternativi fra loro. */}
-                                  <span style={{fontSize:9,opacity:on?1:0.55}}>{on?"☑":"☐"}</span>
-                                  <span>{label}</span>
-                                  <span style={{fontSize:9,fontWeight:700,background:on?`${col}30`:"rgba(148,163,184,0.15)",borderRadius:3,padding:"0 4px"}}>{cnt}</span>
-                                </button>
-                              );
-                              };
-                              const totGruppo = importDati.rows.filter(r=>gruppoDiStato(r.stato)===g.id && STATI_FILTRO.some(x=>x.k===r.stato)).length;
-                              const accesoDentro = chip.some(x=>importStatoFilter.has(x.k));
-                              const chiuso = g.id==="finite" && !finiteAperte && !accesoDentro;
-                              return (
-                                <span key={g.id} title={g.spiega}
-                                  style={{display:"inline-flex",flexWrap:"wrap",alignItems:"center",gap:5,paddingRight:8,marginRight:3,borderRight:"1px solid rgba(148,163,184,0.15)"}}>
-                                  {g.id==="finite"
-                                    ? <button onClick={()=>setFiniteAperte(a=>!a)}
-                                        title={`${g.spiega}\n\nClicca per ${chiuso?"mostrare":"nascondere"} questi stati.`}
-                                        style={{fontSize:9,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",color:"#64748b",background:"transparent",border:"none",cursor:"pointer",padding:"0 2px"}}>
-                                        {chiuso?"▸":"▾"} {g.titolo} <span style={{fontWeight:400}}>({totGruppo})</span>
-                                      </button>
-                                    : (g.id!=="macchina" || totGruppo>0) && <span style={{fontSize:9,fontWeight:700,letterSpacing:".04em",textTransform:"uppercase",color:g.id==="te"?"#c4b5fd":"#64748b"}}>{g.titolo}</span>}
-                                  {!chiuso && chip.map(x=><React.Fragment key={x.k}>{pill(x)}</React.Fragment>)}
+                            {/* LE AZIENDE IN CINQUE GRUPPI — 17/12/2026 (v7.3, decisione 13 di Alberto: «15 stati azienda mostrati in 5 gruppi, database invariato»).
+                                Prima: quattordici chip di stato in tre gruppi (te / macchina / finite) e, in fondo, una legenda di sette stati. Ora: cinque chip — Da lavorare,
+                                In lavorazione, Ha contatti, Ferma, Esclusa (GRUPPI_STATO_AZIENDA) — che sono anche la legenda: nome, colore, conteggio sulle righe in vista, ZERO
+                                COMPRESO. Grigi da spenti, colorati da accesi, come tutti i filtri. Il clic filtra; piu' gruppi accesi si sommano. Lo stato esatto sta nel
+                                suggerimento (qui e nella colonna Stato): la spiegazione di ogni stato, che stava nei vecchi chip, e' passata li'. */}
+                            {(()=>{
+                              const perStato = {};
+                              importDati.rows.forEach(r=>{ perStato[r.stato] = (perStato[r.stato]||0)+1; });
+                              return GRUPPI_STATO_AZIENDA.map(g=>{
+                                const n = importDati.rows.filter(r=>gruppoAzienda(r.stato)===g.id).length;
+                                const on = importStatoFilter.has(g.id);
+                                const elenco = g.stati.map(k=>{
+                                  const d = (STATI_FILTRO.find(x=>x.k===k)||{}).desc;
+                                  return `${k}: ${perStato[k]||0}${d?` — ${d}`:""}`;
+                                }).join("\n");
+                                return (
+                                  <button key={g.id} onClick={()=>setImportStatoFilter(prev=>{const nuovo=new Set(prev);on?nuovo.delete(g.id):nuovo.add(g.id);return nuovo;})}
+                                    title={`${g.titolo} — ${g.spiega}\n\n${elenco}\n\n${on?`Clicca per togliere "${g.titolo}" dal filtro`:`Clicca per filtrare su "${g.titolo}" — se ne possono accendere piu' di uno`}`}
+                                    style={{display:"flex",alignItems:"center",gap:5,padding:"3px 9px",borderRadius:5,border:`1px solid ${on?g.col:"rgba(148,163,184,0.2)"}`,background:on?`${g.col}18`:"transparent",color:on?g.col:"#64748b",cursor:"pointer",fontSize:10,fontWeight:on?700:400,transition:"all .12s"}}>
+                                    <span style={{fontSize:9,opacity:on?1:0.55}}>{on?"☑":"☐"}</span>
+                                    <span>{g.titolo}</span>
+                                    <span style={{fontSize:9,fontWeight:700,background:on?`${g.col}30`:"rgba(148,163,184,0.15)",borderRadius:3,padding:"0 4px"}}>{n}</span>
+                                  </button>
+                                );
+                              });
+                            })()}
+                            <span style={{display:"inline-flex",flexWrap:"wrap",alignItems:"center",gap:5,paddingLeft:8,marginLeft:3,borderLeft:"1px solid rgba(148,163,184,0.15)"}}>
                                   {/* Non e' uno stato: e' la coda dei profili personali
                                       (3/12/2026). Porta al tab Code; il numero si vede
                                       sempre, «…» finche' non e' stato letto. */}
-                                  {g.id==="te" && (
                                     <button onClick={()=>{setTab("revisione");setCodeSubTab("profili");}}
                                       title="Aziende senza pagina aziendale su LinkedIn ma col profilo di una persona: si crea il contatto a mano. Apre il tab Code."
                                       style={{display:"flex",alignItems:"center",gap:5,padding:"3px 9px",borderRadius:5,border:"1px solid rgba(148,163,184,0.2)",background:"transparent",color:"#64748b",cursor:"pointer",fontSize:10}}>
                                       <span>👤 Profili personali</span>
                                       <span style={{fontSize:9,fontWeight:700,background:"rgba(148,163,184,0.15)",borderRadius:3,padding:"0 4px"}}>{profiliCoda.loaded?profiliCoda.rows.length:"…"}</span>
                                     </button>
-                                  )}
-                                  {g.id==="macchina" && (<>
                                     {/* v5.23 — risponde alla domanda «quali mando al Phantom?».
                                         Accende da solo tutte le run: le pronte stanno sparse,
                                         non nella sola run corrente. */}
                                     {(()=>{
-                                      const n = applicaFiltriImport
+                                      const n = !nostriContattiLettiRef.current ? "—" : applicaFiltriImport
                                         ? (importDati.rows||[]).filter(ePronta).length : 0;
                                       return (
                                         <button onClick={async ()=>{
@@ -9090,7 +9412,7 @@ function App() {
                                     {/* v6.28 — Pronte per Facebook (#234): stessa forma, stessa regola del
                                         colore (grigio spento, colorato acceso), numero sempre visibile. */}
                                     {(()=>{
-                                      const n = (importDati.rows||[]).filter(ePerFacebook).length;
+                                      const n = nostriContattiLettiRef.current ? (importDati.rows||[]).filter(ePerFacebook).length : "—";
                                       return (
                                         <button onClick={async ()=>{
                                             const attiva = !importPronteFacebook;
@@ -9116,10 +9438,7 @@ function App() {
                                         </button>
                                       );
                                     })()}
-                                  </>)}
-                                </span>
-                              );
-                            })}
+                            </span>
                             {/* ── Tendine settore e confidenza ── */}
                             {(()=>{
                               const selStyle = {padding:"3px 7px",borderRadius:5,border:"1px solid rgba(148,163,184,0.25)",background:"#0d1117",color:C.text,fontSize:10,cursor:"pointer",maxWidth:170};
@@ -9387,12 +9706,13 @@ function App() {
                                               setCodeSubTab("siti_mancanti");
                                             }
                                           }) : undefined}>
-                                          <span title={vaAlReview ? `Apri «${row.nome}» nello strumento di revisione`
-                                                     : vaAiSiti   ? `Vai a «${row.nome}» nella coda Siti Mancanti`
-                                                     : undefined}
-                                            style={{fontSize:8,fontWeight:700,color:statiColor,textTransform:"uppercase",letterSpacing:"0.05em",
+                                          {/* v7.3: la colonna dice il GRUPPO (Da lavorare, Ferma…); lo stato esatto del database sta nel suggerimento. Il clic di url_ambigua e sito_mancante resta com'era. */}
+                                          <span title={`stato: ${row.stato||"—"}` + (vaAlReview ? `\n\nApri «${row.nome}» nello strumento di revisione`
+                                                     : vaAiSiti   ? `\n\nVai a «${row.nome}» nella coda Siti Mancanti`
+                                                     : "")}
+                                            style={{fontSize:8,fontWeight:700,color:(GRUPPI_STATO_AZIENDA.find(g=>g.id===gruppoAzienda(row.stato))||{}).col||statiColor,textTransform:"uppercase",letterSpacing:"0.05em",
                                               cursor:cliccabile?"pointer":"default",
-                                              textDecoration:cliccabile?"underline":"none"}}>{row.stato||"—"}</span>
+                                              textDecoration:cliccabile?"underline":"none"}}>{row.stato ? (GRUPPI_STATO_AZIENDA.find(g=>g.id===gruppoAzienda(row.stato))||{}).titolo : "—"}</span>
                                         </td>);
                                         })()}
                                         <td style={{padding:"5px 10px",whiteSpace:"nowrap"}} onClick={e=>e.stopPropagation()}
@@ -9434,29 +9754,7 @@ function App() {
                               </table>
                             </div>
                       }
-                      <div style={{display:"flex",flexWrap:"wrap",justifyContent:"center",gap:"3px 14px",padding:"8px 14px",borderTop:`1px solid ${C.border}`,fontSize:9,marginTop:"auto",flexShrink:0}}>
-                        {[
-                          {stato:"NUOVO",           color:C.yellow,  desc:"da classificare"},
-                          {stato:"CLASSIFICATA",     color:C.yellow,  desc:"in attesa Phantom"},
-                          {stato:"SITO_MANCANTE",   color:C.yellow,  desc:"verifica manuale"},
-                          {stato:"URL_AMBIGUA",     color:C.yellow,  desc:"verifica manuale"},
-
-                          {stato:"LINKEDIN_OK",     color:C.green,   desc:"URL verificata"},
-                          // «contatti trovati: contatti trovati» non spiegava
-                          // niente, e dal 11/11 serve distinguerlo dal gemello.
-                          // I due si leggono insieme o non si leggono: dicono
-                          // cosa ha visto lo scraper sulla pagina LinkedIn,
-                          // l'una volta che c'e' passato — non quanti contatti
-                          // abbiamo in archivio.
-                          {stato:"CONTATTI_TROVATI",color:C.green,   desc:"persone trovate su LinkedIn"},
-                          {stato:"NESSUNO_TROVATO", color:C.muted,   desc:"pagina guardata, nessuno in target"},
-                        ].map(({stato,color,desc})=>(
-                          <span key={stato} style={{display:"flex",alignItems:"center",gap:4,whiteSpace:"nowrap"}}>
-                            <span style={{fontWeight:700,color,letterSpacing:"0.03em"}}>{stato}</span>
-                            <span style={{color:C.muted}}>{desc}</span>
-                          </span>
-                        ))}
-                      </div>
+                      {/* La legenda dei sette stati che stava qui in fondo (v7.3, decisione 13) e' sostituita dai CINQUE GRUPPI: i chip in alto sono la legenda — nome, colore, conteggio, e nel suggerimento ogni stato col suo significato. */}
                     </div>
                   )}
 
@@ -9862,37 +10160,7 @@ function App() {
               <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:8,marginBottom:8,flexShrink:0}}>
                 {/* «Nuova Run» stava nella barra in alto: spostato qui, stesso comportamento e stessa conferma (v7.1) */}
             {!dropzoneMode&&(
-              <button onClick={async()=>{
-                if(runAttivo&&runId&&!await customConfirm("Avviare una nuova run? Lo stato attuale verrà azzerato.")) return;
-                // Blocca subito tutti gli auto-start per evitare race condition durante l'init
-                runInitializingRef.current = true;
-                autoNuovoFiringRef.current = true;
-                autoPhantomFiringRef.current = true;
-                setPausaClassificatore(false); // nuova run = ripartenza esplicita, la pausa decade
-                setTab("regia"); // v7.1: resta in Regia, dove sta la dropzone
-                ignoredRunIdRef.current = runId;
-                setDropzoneMode(true);
-                setLog([]); setExecs([]);
-                setUrls(DEFAULT_URLS.map(u=>({...u,stato:"pending"})));
-                setErrori(DEFAULT_ERRORI.map(e=>({...e,stato:"aperto"})));
-                setCsvFile(null); setRunId(null); setRunStart(null);
-                setFasi(FASI_INIT.map(f=>f.id==="import"?{...f,stato:"in_corso",dettaglio:"Azzeramento in corso..."}:{...f}));
-                setRunAttivo(true);
-                localStorage.removeItem("grizzly_run");
-                const {url: sbUrl, key: sbKey} = getSbCreds();
-                if (sbUrl && sbKey) {
-                  try { await fetch(`${sbUrl}/rest/v1/pipeline_state?fase=neq.null`, {method:"DELETE", headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`}}); } catch(e){}
-                  // Segnala stop al classificatore in corso (se presente)
-                  try { await fetch(`${sbUrl}/rest/v1/settings?on_conflict=chiave`, {method:"POST", headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`,"Content-Type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"}, body:JSON.stringify({chiave:"stop_classificatore",valore:"true",aggiornato_il:new Date().toISOString()})}); } catch(e){}
-                }
-                pushLog("ok","✓ Run azzerata");
-                // Sblocca guard auto-start dopo 10s (abbondanti per il pulizia Make)
-                setTimeout(() => {
-                  runInitializingRef.current = false;
-                  autoNuovoFiringRef.current = false;
-                  autoPhantomFiringRef.current = false;
-                }, 10000);
-              }} style={{fontSize:11,fontWeight:600,padding:"4px 12px",background:"rgba(59,130,246,0.08)",border:"1px solid rgba(59,130,246,0.25)",color:"#60a5fa",borderRadius:5,cursor:"pointer",whiteSpace:"nowrap"}}>Nuova Run</button>
+              <button onClick={()=>nuovaRun("Avviare una nuova run? Lo stato attuale verrà azzerato.")} style={{fontSize:11,fontWeight:600,padding:"4px 12px",background:"rgba(59,130,246,0.08)",border:"1px solid rgba(59,130,246,0.25)",color:"#60a5fa",borderRadius:5,cursor:"pointer",whiteSpace:"nowrap"}}>Nuova Run</button>
             )}
                 </div>
             )}
