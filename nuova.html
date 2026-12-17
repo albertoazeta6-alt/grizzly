@@ -475,7 +475,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "7.1";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "7.2";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1354,10 +1354,18 @@ const numeriBarra = ({coda = {}, aziende = {}, persone = {}, referto, altro = {}
     facebook: riservaPossibile ? righeAz.filter(az => aziende.prontaFacebook(az) && !az.facebook_coda_il).length : null,
   };
   const righePers = Array.isArray(persone.rows) ? persone.rows : null;
-  const personeComplete = !!persone.tutte && !persone.caricando && !!righePers && righePers.length > 0
-    && typeof persone.daGuardare === "function";
+  // `persone.completa` (17/12, v7.2): chi chiama puo' dire direttamente «l'ultima lettura copre tutte le run per gli stati aperti». Con zero righe
+  // in memoria e una lettura completa il numero e' ZERO vero, non «—». Senza `completa` vale la regola di prima (vista «Tutte», almeno una riga).
+  const personeComplete = typeof persone.completa === "boolean"
+    ? persone.completa && !persone.caricando && !!righePers && typeof persone.daGuardare === "function"
+    : !!persone.tutte && !persone.caricando && !!righePers && righePers.length > 0 && typeof persone.daGuardare === "function";
   const daGuardare = personeComplete ? righePers.filter(c => c.stato !== "inviato" && persone.daGuardare(c)).length : null;
-  const parti = [num(altro.siti), num(altro.urlAmbigue), num(altro.profili)];
+  // 17/12/2026 — Alberto: «in altro metterei la somma di tutte le code». Prima
+  // Altro escludeva le classificazioni da decidere e diceva 53 mentre il badge
+  // di «Da guardare» diceva 64 (53 siti + 11 da decidere): due numeri per la
+  // stessa cosa. Ora Altro = il badge. Quando le classificazioni passeranno al
+  // Classificatore (pezzo 6) usciranno da tutti e due insieme.
+  const parti = [num(altro.siti), num(altro.urlAmbigue), num(altro.profili), num(altro.classif)];
   return {
     riserva,
     codaScraper: num(coda.codaScraper),
@@ -1369,6 +1377,87 @@ const numeriBarra = ({coda = {}, aziende = {}, persone = {}, referto, altro = {}
   };
 };
 // ── LA BARRA: FINE
+
+// ── I PASSI DELLE PERSONE: INIZIO
+// PERSONE A PASSI — 17/12/2026 (v7.2). Decisione 8 di Alberto: «Da guardare → Da cercare email → In ricerca → Pronti → Inviati; cassetto
+// Fermi». Funzioni PURE (niente React, niente rete), estratte da `test_passi_persone.js`.
+//
+// OGNI CONTATTO STA IN UN PASSO SOLO, e nessuno resta fuori: `passoPersona` e' una catena di `if` in ordine, la prima che scatta vince, e
+// l'ultima riga e' un «fermi» senza condizioni (uno stato che non conosco non sparisce: si vede nel cassetto). L'ORDINE E' LA REGOLA:
+//   1. `inviato`                        -> inviati. Prima di tutto: un contatto gia' partito e' partito, anche se oggi ha un ⚠ o se la sua
+//                                          email e' gia' su HubSpot (8664 Info SISTEMCOOP: inviato E `gia_su_hubspot_il`, 16/12).
+//   2. invio_errore · scartato · gia' su HubSpot (`gia_su_hubspot_il`, decisione di Alberto del 3/12: non si manda)  -> fermi.
+//                                          Fermi PRIMA del ⚠: uno scartato non partira' mai, e un ⚠ su di lui non serve a nessuno.
+//   3. ⚠ (`daGuardare`)                  -> guardare. PRIMA di ricerca, pronti e cercare: «Persone da guardare» della barra e il passo
+//                                          devono dire lo stesso numero (la barra lo manda proprio qui), e un ⚠ non deve finire fra i
+//                                          «pronti» che «manda tutti i pronti» spedirebbe. Decisione 9: la ricerca email SALTA i ⚠
+//                                          finche' non sono timbrati «Ho guardato» (`datore_verificato_il`): `daGuardare` rispetta gia'
+//                                          il timbro (`datoreChiuso`), quindi timbrato = non e' piu' qui, e passa al passo che gli spetta.
+//   4. `enrichment_richiesto`           -> ricerca. E' la coda che l'agente lavora (`/email-persona`). Un contatto in coda CON un'email
+//                                          gia' scritta sarebbe «pronto» per la regola del server: caso mai visto (agente scrive email e
+//                                          stato insieme), ma se capitasse la barra «Pronti» (server) e questo passo differirebbero di quelli.
+//   5. «pronto» (`contattoPronto`)       -> pronti. SPECCHIO in JS di `CONTATTI_PRONTI` (la stringa PostgREST con cui il server conta e
+//                                          con cui parte «manda tutti»): NON e' una seconda definizione, e' la stessa riscritta riga per
+//                                          riga; `test_passi_persone.js` la confronta con la stringa. Una `trovato` con un'email vera e'
+//                                          pronta per la regola e qui resta pronta.
+//   6. trovato · email_non_trovata       -> cercare (stati di `CODA_EMAIL_DA`).
+//   7. tutto il resto                    -> fermi: ha finito la ricerca senza essere pronto (`email_trovata` con l'email vuota) o uno
+//                                          stato che non conosco.
+// `email_non_trovata`: per la regola dei pronti e' pronto (l'invio lo manda comunque, senza email: campagna LinkedIn / Info aziendale),
+// quindi sta in «pronti» e non in «cercare»; arriverebbe a «cercare» solo se la regola non lo prendesse, cioe' mai (se e' `gia_su_hubspot`
+// e' gia' in fermi). Conseguenza da sapere: da qui non si puo' piu' RITENTARE la ricerca su chi e' «email non trovata».
+// `in_coda` (stato transitorio mentre Make carica su HubSpot/Lemlist) non e' nel perimetro che la pagina legge (`CONTATTI_STATI`): se ci
+// arrivasse, la regola dei pronti lo conta pronto e qui finirebbe in «pronti».
+const STATI_DA_CERCARE = ["trovato", "email_non_trovata"];   // = CODA_EMAIL_DA (chi puo' entrare nella ricerca email)
+const PASSI_PERSONE = [
+  {k:"guardare", nome:"Da guardare",      riga:"prima di cercare l'email", col:"#fbbf24"},
+  {k:"cercare",  nome:"Da cercare email", riga:"i ⚠ restano fuori",        col:"#60a5fa"},
+  {k:"ricerca",  nome:"In ricerca",       riga:"ci lavora l'agente",       col:"#c084fc"},
+  {k:"pronti",   nome:"Pronti",           riga:"da mandare a HubSpot + Lemlist", col:"#10b981"},
+  {k:"inviati",  nome:"Inviati",          riga:"su HubSpot + Lemlist",     col:"#a78bfa"},
+];
+const PASSO_FERMI = {k:"fermi", nome:"Fermi", riga:"scartati · invio fallito · già su HubSpot", col:"#94a3b8"};
+const contattoPronto = (c) => !!c
+  && !["inviato", "scartato", "invio_errore"].includes(c.stato)          // stato=not.in.(inviato,scartato,invio_errore)
+  && ((c.email ?? "") !== "" || c.stato === "email_non_trovata")         // or=(email.neq.,stato.eq.email_non_trovata)  (NULL non e' neq: resta fuori)
+  && !c.gia_su_hubspot_il;                                               // gia_su_hubspot_il=is.null
+const passoPersona = (c, {daGuardare, pronto} = {}) => {
+  const st = c?.stato;
+  if (st === "inviato") return "inviati";
+  if (st === "invio_errore" || st === "scartato" || c?.gia_su_hubspot_il) return "fermi";
+  if (typeof daGuardare === "function" && daGuardare(c)) return "guardare";
+  if (st === "enrichment_richiesto") return "ricerca";
+  if ((typeof pronto === "function" ? pronto : contattoPronto)(c)) return "pronti";
+  if (STATI_DA_CERCARE.includes(st)) return "cercare";
+  return "fermi";
+};
+// «CERCA EMAIL» A UN TEMPO — chi parte e chi resta fuori. Pura: la chiama il pulsante e la esegue il collaudo.
+//   righe       i contatti in memoria
+//   selezionati Set di id (vuoto/assente = nessuna selezione: partono TUTTI quelli del passo «cercare»)
+//   passoDi     c => passo (la chiamata passa passoPersona con le regole vere)
+// Con una selezione partono solo i selezionati che sono nel passo «cercare»; gli altri si CONTANO per passo, perche' la conferma deve dire
+// quanti restano fuori e perche' (in particolare i ⚠: decisione 9, «K saltati: hanno il ⚠»).
+const selezioneCercaEmail = (righe, selezionati, passoDi) => {
+  const conSelezione = !!selezionati && selezionati.size > 0;
+  const base = conSelezione ? (righe || []).filter(r => selezionati.has(r.id)) : (righe || []);
+  const partono = [], saltati = {guardare:0, cercare:0, ricerca:0, pronti:0, inviati:0, fermi:0};
+  for (const r of base) {
+    const p = passoDi(r);
+    if (p === "cercare") partono.push(r.id);
+    else if (conSelezione) saltati[p] = (saltati[p] || 0) + 1;
+  }
+  return {partono, conSelezione, saltati};
+};
+const frasiSaltati = (saltati) => {
+  const f = [], s = saltati || {};
+  if (s.guardare) f.push(`${s.guardare} saltat${s.guardare===1?"o":"i"}: ha${s.guardare===1?"":"nno"} il ⚠ — guarda${s.guardare===1?"lo":"li"} e timbra «Ho guardato»`);
+  if (s.ricerca)  f.push(`${s.ricerca} già in ricerca`);
+  if (s.pronti)   f.push(`${s.pronti} già pront${s.pronti===1?"o":"i"} (l'email c'è, o la ricerca è già passata)`);
+  if (s.inviati)  f.push(`${s.inviati} già inviat${s.inviati===1?"o":"i"}`);
+  if (s.fermi)    f.push(`${s.fermi} fermi (scartati, invio fallito o già su HubSpot)`);
+  return f;
+};
+// ── I PASSI DELLE PERSONE: FINE
 
 const ricercaSito = (az) => {
   const pezzi = [az?.nome, az?.citta, az?.partita_iva]
@@ -2163,12 +2252,20 @@ function App() {
   //
   // Usa `daGuardare`, la stessa funzione del segno: due viste della stessa
   // cosa devono dire la stessa cosa.
-  const [soloDiscordi, setSoloDiscordi] = useState(false);
-  const applicaFiltriContatti = rows => (rows||[]).filter(r =>
-    (contattiStatoFilter.size === 0 || contattiStatoFilter.has(r.stato)) &&
-    (!soloDiscordi || daGuardare(r)) &&
-    cercaInContatto(r, contattiSearch)
-  );
+  //
+  // 17/12/2026 (v7.2): il filtro «solo i ⚠» (`soloDiscordi`) e i chip di stato (`contattiStatoFilter`) sono diventati UNO: il passo.
+  // `passoFiltro`: null = «il lavoro aperto» (Da guardare, Da cercare, In ricerca, Pronti: quello che prima mostravano i quattro chip
+  // accesi di default — Inviati e Fermi restano fuori, sono migliaia e non chiedono niente) · una chiave di passo = solo quel passo
+  // (clic sulla casella; un secondo clic torna a null) · "tutti" = nessun filtro (lo usa «Da elenco», che deve vedere gli id chiesti).
+  // `daGuardare` e' sempre la stessa funzione del segno: filtro, segno e casella della barra dicono la stessa cosa.
+  const [passoFiltro, setPassoFiltro] = useState(null);
+  const applicaFiltriContatti = rows => (rows||[]).filter(r => {
+    if (passoFiltro !== "tutti") {
+      const p = passoDi(r);
+      if (passoFiltro ? p !== passoFiltro : (p === "inviati" || p === "fermi")) return false;
+    }
+    return cercaInContatto(r, contattiSearch);
+  });
   // Larghezze colonne Ricerca Aziende (px). Gli indici seguono la POSIZIONE in
   // tabella, quindi inserendo una colonna vanno rinumerati tutti quelli dopo:
   // l'indice 6 e' «HubSpot», aggiunto il 20/10/2026 fra Stato e Settore.
@@ -2224,10 +2321,16 @@ function App() {
   // la tabella alla sola run corrente subito dopo il cambio.
   const [contattiTutteRun, setContattiTutteRun] = useState(false);
   const contattiTutteRunRef = React.useRef(false);
+  // 17/12/2026 (v7.2, secondo giro). AMBITO DI LETTURA DEI CONTATTI: «aperto» (default) = TUTTE le run ma SENZA gli `inviato` (circa 137 righe su
+  // 5.213, ~50 kB: peso x frequenza, perche' si legge a ogni ingresso in Persone) · «corrente» = la run in corso (come prima) · «tutte» = tutto,
+  // inviati compresi (~2,6 MB, solo a richiesta: selettore «Tutte» o clic sul passo «Inviati»). Sono due flag perche' «corrente»/«tutte» c'erano gia'
+  // (`contattiTutteRun`, letto da molti punti): «aperto» ha la precedenza e, se e' acceso, il ts della run non si applica.
+  const [contattiSoloAperti, setContattiSoloAperti] = useState(true);
+  const contattiSoloApertiRef = React.useRef(true);
   const [contattiSort, setContattiSort] = useState({key:"azienda", dir:"asc"});
   const [contattiSelected, setContattiSelected] = useState(new Set());
   const [contattiSettoreEdit, setContattiSettoreEdit] = useState({});
-  const [contattiStatoFilter, setContattiStatoFilter] = useState(new Set(["trovato","enrichment_richiesto","email_trovata","email_non_trovata"])); // {company_id: settore}
+  // (v7.2: qui c'era `contattiStatoFilter`, i chip di stato; ora si filtra per passo, vedi `passoFiltro`)
   const [dipLastCount, setDipLastCount]   = useState(null);  // n righe totali foglio dipendenti
   const [dipLastChange, setDipLastChange] = useState(null);  // timestamp ultimo cambio
   const [dipIdle, setDipIdle]             = useState(false); // true = fermo da 90
@@ -4019,6 +4122,11 @@ function App() {
     if (nelGruppo(tab) && !nelGruppo(prima)) { openImportDati(runStart); fetchCounters(); } // fetchCounters triggera subito sync linkedin_upd se presenti
     else if (tab === "aziende" && prima === "persone") openImportDati(runStart);          // come il vecchio bottone «Ricerca Aziende» dentro Leads
     if (tab === "database") { openDbAziende(); openImportContatti(); }
+    // 17/12/2026 (v7.2, secondo giro): entrando in Persone si legge UNA volta il lavoro aperto di tutte le run (ambito «aperto»: ~137 righe,
+    // niente inviati). Prima la scheda non leggeva niente da sola: la tabella restava vuota («clicca ↻») e la barra «Persone da guardare» a «—».
+    // Una per ingresso (cambia `tab` da un'altra scheda a «persone»), dentro l'effetto che c'era: nessun timer. Da Aziende→Persone e Regia→Persone
+    // rilegge anche lui: sono pochi kB e i numeri dei passi devono essere di adesso.
+    if (tab === "persone" && prima !== "persone") fetchContattiRun();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
@@ -5235,7 +5343,10 @@ function App() {
   //
   // Uno stato terminale che nessuna vista mostra e' peggio di uno stato
   // mancante: il dato c'e', e' corretto, e nessuno puo' guardarlo.
-  const CONTATTI_STATI  = "trovato,enrichment_richiesto,email_trovata,email_non_trovata,inviato,invio_errore";
+  // 17/12/2026 (v7.2): + `scartato`. Il cassetto «Fermi» dei passi dice «nessuno resta fuori»: senza gli scartati (135 il 17/12, 117 persone e
+  // 18 generici) il cassetto contava solo gli invio_errore e la somma dei passi non faceva il totale dei contatti. Sono ~120 kB (2% delle righe)
+  // e NON entrano in nessuna coda: `autoCompletaLemlist` conta solo `enrichment_richiesto` e email_trovata/non_trovata, e «lavoro aperto» li nasconde.
+  const CONTATTI_STATI  = "trovato,enrichment_richiesto,email_trovata,email_non_trovata,inviato,invio_errore,scartato";
   // `leggero` chiede le STESSE RIGHE ma due sole colonne. Serve al polling
   // silenzioso: vedi il commento sul costo in `fetchContattiRunSilent`.
   // L'elenco delle righe non cambia fra le due forme — cambia solo quanto
@@ -5245,7 +5356,10 @@ function App() {
   // piena, quella leggera e l'impronta. Tre copie dello stesso filtro prima o
   // poi dicono tre cose diverse, e l'impronta guarderebbe righe che il giro
   // non legge.
+  // «Aperto» (17/12, v7.2): gli stessi stati MENO `inviato`, di tutte le run. UNA definizione: la usano la lettura, il giro silenzioso e l'impronta.
+  const CONTATTI_STATI_APERTI = CONTATTI_STATI.split(",").filter(x => x !== "inviato").join(",");
   const perimetroContatti = () => {
+    if (contattiSoloApertiRef.current) return `stato=in.(${CONTATTI_STATI_APERTI})`;
     const ts = (runStart && !contattiTutteRunRef.current) ? `&creato_il=gte.${encodeURIComponent(runStart)}` : "";
     return `stato=in.(${CONTATTI_STATI})${ts}`;
   };
@@ -5634,9 +5748,12 @@ function App() {
   // con `ruolo_descrizione` — quindi non costa nessuna lettura in piu'.
   const SOGLIA_OMONIME = 3;
   const aziendeOmonimeRef = React.useRef(new Set());
+  // 17/12 (v7.2): nell'ambito «aperto» le righe in memoria non comprendono gli inviati, ma l'omonimia si decide CONTANDO i datori diversi di
+  // un'azienda (3+), inviati compresi (misura del 18/11: 141 contatti su 376 erano gia' inviati). `contesto` = gli inviati (persone) delle sole
+  // aziende che hanno persone aperte, letti insieme alle righe: servono solo a questo conto, non si mostrano e non si contano nei passi.
   const aziendeOmonime = React.useMemo(() => {
     const perAzienda = new Map();
-    (contattiRun.rows || []).forEach(c => {
+    [...(contattiRun.rows || []), ...(contattiRun.contesto || [])].forEach(c => {   // righe + contesto (inviati), vedi sopra
       if (c.tipo !== "persona" || datoreChiuso(c)) return;
       const d = datoreDichiarato(c); if (!d) return;
       if (!perAzienda.has(c.company_id)) perAzienda.set(c.company_id, new Set());
@@ -5646,7 +5763,7 @@ function App() {
     perAzienda.forEach((datori, id) => { if (datori.size >= SOGLIA_OMONIME) fuori.add(id); });
     aziendeOmonimeRef.current = fuori;
     return fuori;
-  }, [contattiRun.rows]);
+  }, [contattiRun.rows, contattiRun.contesto]);
 
   // ── UN SOLO «DA GUARDARE», TRE RAGIONI ───────────────────────────────────
   //
@@ -5665,6 +5782,8 @@ function App() {
     return m;
   };
   const daGuardare = (c) => motiviDaGuardare(c).length > 0;
+  // Il passo di un contatto (v7.2): le regole vere (⚠ col timbro, definizione dei pronti) passate alla funzione pura `passoPersona`.
+  const passoDi = (c) => passoPersona(c, {daGuardare, pronto: contattoPronto});
 
   // Rimette sui contatti i dati dell'azienda che servono SOLO a mostrarli.
   //
@@ -5790,7 +5909,8 @@ function App() {
   };
 
   const fetchContattiRun = async () => {
-    setContattiRun(p=>({...p, loading:true, rows:[]}));
+    improntaContattiRef.current = null;   // subito, prima di leggere: la prossima domanda «e' cambiato qualcosa?» rifa' il controllo pieno
+    setContattiRun(p=>({...p, loading:true, loaded:false, rows:[], contesto:null}));   // loaded:false anche qui: se la lettura fallisce, «—» e non «0»
     setContattiSelected(new Set());
     try {
       const {url:sbUrl, key:sbKey} = getSbCreds();
@@ -5799,10 +5919,30 @@ function App() {
       // su `percorsoContatti`. Il tetto a mille nascondeva 952 contatti su
       // 1.952, fra cui 13 pronti da inviare che nessuno poteva selezionare.
       const h = {apikey:sbKey, Authorization:`Bearer ${sbBearer()}`};
+      // L'ambito si fotografa QUI: se mentre si legge qualcuno cambia il selettore, i dati restano etichettati per com'erano chiesti.
+      const ambito = contattiSoloApertiRef.current ? "aperto" : (contattiTutteRunRef.current ? "tutte" : "corrente");
       const rows = await completaAnagrafica(await sbTutte(sbUrl, h, percorsoContatti()), sbUrl, h);
+      // Ambito «aperto»: (1) il numero degli INVIATI viene da un conteggio (head, nessuna riga), (2) il contesto per l'omonimia. Se una delle due
+      // letture fallisce fallisce TUTTA la lettura (catch qui sotto): un ⚠ contato senza il contesto, o un numero Inviati inventato, sarebbero
+      // risultati parziali che sembrano completi.
+      let inviati = null, contesto = null;
+      if (ambito === "aperto") {
+        const rc = await fetch(`${sbUrl}/rest/v1/contacts?select=id&stato=eq.inviato&limit=1`, {headers: {...h, Prefer: "count=exact", Range: "0-0"}});
+        if (!rc.ok) throw new Error("conteggio inviati " + rc.status);
+        inviati = parseInt((rc.headers.get("content-range") || "").split("/")[1]);
+        if (isNaN(inviati)) throw new Error("conteggio inviati illeggibile");
+        const aziende = [...new Set(rows.filter(r => r.tipo === "persona" && r.company_id).map(r => r.company_id))];
+        contesto = [];
+        for (let i = 0; i < aziende.length; i += 200) {   // l'URL ha un limite di lunghezza
+          contesto = contesto.concat(await sbTutte(sbUrl, h,
+            `contacts?select=id,company_id,tipo,ruolo,ruolo_descrizione,datore_verificato_il,arretrato_accettato_il,stato&tipo=eq.persona&stato=eq.inviato&company_id=in.(${aziende.slice(i, i + 200).join(",")})&order=id.asc`));
+        }
+      }
       contattiRowsRef.current = rows;   // v5.22 — subito, non al giro di React
       improntaContattiRef.current = null;
-      setContattiRun(p=>({...p, loading:false, rows}));
+      // `loaded` (v7.2): i passi di Persone mostrano «—» finche' la tabella non e' stata letta almeno una volta. Senza, righe vuote
+      // vorrebbero dire «zero persone» invece di «non ho ancora letto»: tre esiti, non due.
+      setContattiRun(p=>({...p, loading:false, loaded:true, rows, ambito, inviati, contesto}));
       autoCompletaLemlist(rows);
       return rows;
     } catch(e) { setContattiRun(p=>({...p, loading:false})); return []; }
@@ -7073,6 +7213,20 @@ function App() {
   // contatti che non ne hanno bisogno, in silenzio.
   const CODA_EMAIL_DA = ["trovato", "email_non_trovata"];
 
+  // La scrittura della coda, UNA volta (v7.2): la fa «In coda email» (`accodaPerEmail`, oggi non piu' sotto un pulsante) e la fa «Cerca email»
+  // (`cercaEmailAUnTempo`) prima di avviare l'agente. Solo il PATCH: chi la chiama aggiorna la tabella e dice cosa e' successo. Lancia se fallisce.
+  const scriviCodaEmail = async (ids) => {
+    const {url:sbUrl, key:sbKey} = getSbCreds();
+    if (!sbUrl || !sbKey) throw new Error("credenziali Supabase mancanti");
+    const r = await fetch(`${sbUrl}/rest/v1/contacts?id=in.(${ids.join(",")})`, {
+      method:"PATCH",
+      headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`,
+               "Content-Type":"application/json", Prefer:"return=minimal"},
+      body: JSON.stringify({stato:"enrichment_richiesto"}),
+    });
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  };
+
   const accodaPerEmail = async () => {
     const scelti = contattiRun.rows.filter(r => contattiSelected.has(r.id));
     const accodabili = scelti.filter(r => CODA_EMAIL_DA.includes(r.stato));
@@ -7091,13 +7245,7 @@ function App() {
     if (!sbUrl || !sbKey) return;
     const ids = accodabili.map(r=>r.id);
     try {
-      const r = await fetch(`${sbUrl}/rest/v1/contacts?id=in.(${ids.join(",")})`, {
-        method:"PATCH",
-        headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`,
-                 "Content-Type":"application/json", Prefer:"return=minimal"},
-        body: JSON.stringify({stato:"enrichment_richiesto"}),
-      });
-      if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+      await scriviCodaEmail(ids);
       // La tabella si aggiorna subito: senza, il contatore della coda sul
       // pulsante «Avvia ricerca» resterebbe indietro e sembrerebbe non aver
       // funzionato.
@@ -7746,7 +7894,7 @@ function App() {
       setContattiSelected(new Set());
     } else {
       // Attiva filtri rilevanti per la ricerca email
-      setContattiStatoFilter(new Set(["enrichment_richiesto","email_trovata","email_non_trovata"]));
+      setPassoFiltro("ricerca");   // v7.2: prima accendeva i chip «in coda / email trovata / non trovata»
     }
     if (tuttiInCoda) {
       pushLog("info", `↩ ${ids.length} contatti rimossi dalla coda email`);
@@ -7765,18 +7913,15 @@ function App() {
   // Senza selezione lavora tutta la coda `enrichment_richiesto`: e' la coda che
   // il pulsante qui accanto riempie, ed e' dichiarata nel database — non dedotta
   // da un limite scelto da chi legge.
-  const avviaRicercaEmailPersone = useCallback(async () => {
+  // 17/12/2026 (v7.2) — IL POST ALL'AGENTE, scritto UNA volta. Prima stava dentro `avviaRicercaEmailPersone`, mescolato alla conferma; ora serve a due
+  // pulsanti («Riprendi la ricerca» e «Cerca email», che prima scrive la coda) e due copie dello stesso avvio prima o poi dicono due cose diverse
+  // (404, `già_in_corso`, risposta inattesa). NON chiede conferma: la chiede chi la chiama, perche' la frase giusta dipende da cosa e' appena successo.
+  //   ids    elenco di id da cercare, oppure null = tutta la coda `enrichment_richiesto` (comportamento di sempre senza selezione)
+  //   quanti quanti contatti si dice di cercare (per i messaggi)
+  // Torna {esito}: "avviato" · "gia_in_corso" · "errore" — chi chiama sa se la ricerca e' partita davvero, non solo se «e' andato tutto bene».
+  const lanciaAgenteEmail = useCallback(async (ids, quanti) => {
     const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
-    if (!base) { showToast("⚠ URL Agente Azure non configurato"); return; }
-    const ids = contattiSelected.size > 0 ? [...contattiSelected] : null;
-    const inCoda = contattiRun.rows.filter(r => r.stato === "enrichment_richiesto").length;
-    const quanti = ids ? ids.length : inCoda;
-    if (!quanti) { showToast("⚠ Nessun contatto in coda per la ricerca email"); return; }
-    if (!await customConfirm(
-      `Avviare la ricerca email su ${quanti} contatt${quanti===1?"o":"i"}?\n\n` +
-      `L'agente interroga Dropcontact, poi Lemlist, poi Apollo, e si ferma al primo che risponde.\n` +
-      `Ogni contatto puo' richiedere fino a un minuto, e ogni ricerca consuma crediti.`)) return;
-
+    if (!base) { showToast("⚠ URL Agente Azure non configurato"); return {esito:"errore"}; }
     try {
       const r = await fetch(`${base}/email-persona/avvia`, {
         method:"POST", headers:{"Content-Type":"application/json"},
@@ -7791,14 +7936,14 @@ function App() {
           : `l'agente ha risposto ${r.status}`;
         pushLog("error", `✕ Ricerca email non avviata: ${dettaglio}`);
         showToast(`✕ ${dettaglio}`);
-        return;
+        return {esito:"errore"};
       }
       const data = await r.json().catch(() => ({}));
-      if (data.status === "già_in_corso") { showToast("⚠ Ricerca email già in esecuzione"); return; }
+      if (data.status === "già_in_corso") { showToast("⚠ Ricerca email già in esecuzione"); return {esito:"gia_in_corso"}; }
       if (data.status !== "avviato") {
         pushLog("error", `✕ Risposta inattesa dall'agente: ${JSON.stringify(data).slice(0,120)}`);
         showToast("✕ Risposta inattesa dall'agente");
-        return;
+        return {esito:"errore"};
       }
       // v5.21 — alza la sicura PRIMA di loggare l'avvio. Da qui in poi
       // l'auto-invio e' bloccato: la abbassa solo il polling, quando l'agente
@@ -7820,8 +7965,76 @@ function App() {
       showToast(`✓ Ricerca email avviata (${quanti})`);
       setContattiSelected(new Set());
       avviaPollingEmailPersone(base);
-    } catch(e) { showToast("✕ Errore avvio ricerca email: " + e.message); }
-  }, [sbSettings, contattiSelected, contattiRun, customConfirm, pushLog, showToast]);
+      return {esito:"avviato"};
+    } catch(e) { showToast("✕ Errore avvio ricerca email: " + e.message); return {esito:"errore"}; }
+  }, [sbSettings, contattiRun, pushLog, showToast]);
+
+  // `idEspliciti` (v7.2): «Riprendi la ricerca» passa gli id del passo «In ricerca» (i ⚠ in coda restano fuori, come per «Cerca email»);
+  // senza argomenti il comportamento e' quello di sempre: i selezionati, oppure tutta la coda.
+  const avviaRicercaEmailPersone = useCallback(async (idEspliciti = null) => {
+    const ids = Array.isArray(idEspliciti) ? idEspliciti : (contattiSelected.size > 0 ? [...contattiSelected] : null);
+    const inCoda = contattiRun.rows.filter(r => r.stato === "enrichment_richiesto").length;
+    const quanti = ids ? ids.length : inCoda;
+    if (!quanti) { showToast("⚠ Nessun contatto in coda per la ricerca email"); return; }
+    if (!await customConfirm(
+      `Avviare la ricerca email su ${quanti} contatt${quanti===1?"o":"i"}?\n\n` +
+      `L'agente interroga Dropcontact, poi Lemlist, poi Apollo, e si ferma al primo che risponde.\n` +
+      `Ogni contatto puo' richiedere fino a un minuto, e ogni ricerca consuma crediti.`)) return;
+    await lanciaAgenteEmail(ids, quanti);
+  }, [contattiSelected, contattiRun, customConfirm, showToast, lanciaAgenteEmail]);
+
+  // ── «✉ CERCA EMAIL (N)» — a un tempo (v7.2, 17/12/2026) ────────────────────
+  // Alberto, nel grilling del 17/12: «Cerca email» a un tempo («non ho problemi di costi»), e salta le persone col ⚠ finche' non sono timbrate
+  // «Ho guardato». Prima erano DUE pulsanti in fila, «⧉ In coda email» (blu, scrive la coda) e «▶ Avvia ricerca» (verde, la lancia): chi non
+  // conosceva la coda restava a meta' strada. Ora e' uno solo, verde (parte qualcosa fuori e si paga), che fa le due cose di fila.
+  //
+  // CHI PARTE: `selezioneCercaEmail` (pura, collaudata): i selezionati che sono nel passo «Da cercare email», oppure — senza selezione — tutti
+  // quelli del passo. I ⚠ stanno nel passo «Da guardare», quindi NON partono mai da qui. Gli altri selezionati si contano e la conferma lo dice.
+  //
+  // ORDINE E GUASTI. 1) PATCH a `enrichment_richiesto`: se fallisce non e' partito niente e non e' cambiato niente. 2) POST all'agente
+  // (`lanciaAgenteEmail`, lo stesso di «Riprendi»): se FALLISCE il PATCH e' gia' scritto, e i contatti restano in «In ricerca» senza che nessuno ci
+  // lavori — lo si dice chiaro, col rimedio («Riprendi la ricerca»), invece di lasciarli li' in silenzio: «una coda che non esclude...» e' un anello.
+  //
+  // IL PREZZO, DETTO PRIMA: consuma crediti (Dropcontact -> Lemlist -> Apollo) e, a ricerca finita, l'AUTO-INVIO li manda a HubSpot + Lemlist
+  // (dal v5.25, senza interruttore): parte posta a nome di Alberto. Una conferma sola, ma che non nasconde nessuna delle due cose.
+  const cercaEmailAUnTempo = async () => {
+    const sel = selezioneCercaEmail(contattiRun.rows, contattiSelected, passoDi);
+    const n = sel.partono.length;
+    const saltati = frasiSaltati(sel.saltati);
+    if (!n) {
+      showToast(sel.conSelezione ? "⬡ Nessuno dei selezionati è in «Da cercare email»" : "⬡ Nessuno da cercare");
+      pushLog("warn", sel.conSelezione
+        ? `⬡ Cerca email: nessuno dei selezionati è nel passo «Da cercare email»${saltati.length ? " — " + saltati.join(" · ") : ""}`
+        : "⬡ Cerca email: il passo «Da cercare email» è vuoto");
+      return;
+    }
+    if (!(sbSettings["azure_agent_url"]||"").trim()) { showToast("⚠ URL Agente Azure non configurato"); return; }
+    if (!await customConfirm(
+      `Cercare l'email di ${n} person${n===1?"a":"e"}?` +
+      (sel.conSelezione ? "" : `\n\nNessuna selezione: sono tutte quelle del passo «Da cercare email».`) +
+      (saltati.length ? `\n\nRestano fuori:\n${saltati.map(f => "   · " + f).join("\n")}` : "") +
+      `\n\nL'agente interroga Dropcontact, poi Lemlist, poi Apollo, e si ferma al primo che risponde. Ogni ricerca consuma crediti.` +
+      `\n\nA ricerca finita l'auto-invio le manda a HubSpot + Lemlist: parte posta a nome tuo.`)) return;
+    try {
+      await scriviCodaEmail(sel.partono);
+    } catch(e) {
+      pushLog("error", `✕ Cerca email: non sono riuscito a metterli in coda, la ricerca non è partita — ${e.message}`);
+      showToast("✕ Errore: la ricerca non è partita");
+      return;
+    }
+    setContattiRun(p=>({...p, rows:p.rows.map(x => sel.partono.includes(x.id) ? {...x, stato:"enrichment_richiesto"} : x)}));
+    const avvio = await lanciaAgenteEmail(sel.partono, n);
+    if (avvio.esito === "avviato") return;
+    pushLog("warn", avvio.esito === "gia_in_corso"
+      ? `⬡ Cerca email: l'agente sta già cercando. Le ${n} persone sono in «In ricerca»: quando ha finito, premi «Riprendi la ricerca».`
+      : `⬡ Cerca email: ${n} person${n===1?"a è":"e sono"} in «In ricerca» ma la ricerca NON è partita. Dopo aver sistemato l'agente, premi «Riprendi la ricerca».`);
+  };
+  // «▶ Riprendi la ricerca (N)» — nel passo «In ricerca». Rilancia l'agente su chi e' gia' in coda (`enrichment_richiesto`): serve quando
+  // una ricerca e' stata interrotta (agente riavviato, avvio fallito dopo «Cerca email»). Non sapendo se una ricerca e' in corso (e' un ref, non
+  // un dato a schermo) il pulsante c'e' sempre se ci sono persone in coda: se l'agente sta gia' lavorando risponde «già in corso». Parte con gli
+  // id del PASSO, non con `{}`: la coda intera comprenderebbe anche i ⚠ messi in coda prima del timbro, che «Cerca email» non avrebbe mandato.
+  const riprendiRicercaEmail = () =>
+    avviaRicercaEmailPersone(contattiRun.rows.filter(r => passoDi(r) === "ricerca").map(r => r.id));
 
   // Il polling riporta anche la resa dei singoli fornitori. E' il dato che
   // prima non esisteva: si pagavano tre abbonamenti senza sapere quale
@@ -8264,7 +8477,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.1</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.2</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -8400,10 +8613,16 @@ function App() {
           // (nostriContattiRef) si carica dopo la lista: finche' e' vuota «pronta per Facebook» sarebbe sovrastimata.
           aziende: {rows: importDati.rows, completa: importTutteRun && importDati.open && !importDati.loading,
                     contattiCaricati: nostriContattiRef.current.size > 0, prontaScraper: ePronta, prontaFacebook: ePerFacebook},
-          persone: {rows: contattiRun.rows, tutte: contattiTutteRun, caricando: contattiRun.loading, daGuardare},
+          // 17/12 (v7.2): «da guardare» per la barra = il PASSO «guardare», cosi' il numero della barra e quello della casella in Persone
+          // sono lo stesso (prima la barra escludeva solo gli inviati; ora anche i fermi: un ⚠ su uno scartato o su un invio fallito non chiede niente).
+          // `completa` (v7.2, secondo giro): VERO solo se l'ULTIMA lettura andata a buon fine copre tutte le run per gli stati aperti, cioe' e' stata
+          // fatta in ambito «aperto» o «tutte» (con «corrente» no). I ⚠ riguardano solo i non inviati, e quelli sono tutti nel lavoro aperto.
+          persone: {rows: contattiRun.rows, tutte: contattiTutteRun, caricando: contattiRun.loading, daGuardare: c => passoDi(c) === "guardare",
+                    completa: !!contattiRun.loaded && (contattiRun.ambito === "aperto" || contattiRun.ambito === "tutte")},
           referto: giroRefertoRef.ultimoEsito,
           altro: {siti: queueCounts.siti, urlAmbigue: queueCounts.urlAmbigue,
-                  profili: profiliCoda.loaded && !profiliCoda.errore ? profiliCoda.rows.length : null},
+                  profili: profiliCoda.loaded && !profiliCoda.errore ? profiliCoda.rows.length : null,
+                  classif: classifReview.loaded ? classifReview.rows.filter(daDecidere).length : queueCounts.classifDaRevedere},
         });
         const a = fraseAdesso({fasi, icebreaker:icebreakerRun, inPausa:pausaTutto,
           attivita:[...Object.values(attivita), refertoInCorso ? "📋 Referto: controllo in corso" : null]});
@@ -8477,12 +8696,12 @@ function App() {
                 ])}
                 {gruppo("mandare", [
                   casella("guardare", {v:b.daGuardare, l:"Persone da guardare", col:C.yellow,
-                    onClick:()=>{ setSoloDiscordi(true); setTab("persone"); },
+                    onClick:()=>{ setPassoFiltro("guardare"); setTab("persone"); },
                     tip: b.daGuardare===null
                       ? "Non posso contarle: le persone in memoria sono quelle della sola run corrente, oppure non sono state ancora lette. Il numero e' completo solo con la vista «Tutte» in Persone. Clic: scheda Persone col filtro."
                       : "Persone non ancora inviate con qualcosa da guardare (datore, omonimia o nome d'azienda). Clic: scheda Persone col filtro."}),
                   casella("pronti", {v:b.pronti, l:"Pronti da inviare", col:C.green,
-                    onClick:()=>setTab("persone"),
+                    onClick:()=>{ setPassoFiltro("pronti"); setTab("persone"); },
                     tip:"Contatti con un'email in mano e mai inviati (tutto il database). Si mandano da Persone: parte posta a nome tuo, decidi tu."}),
                 ])}
                 <div style={{display:"flex",flexDirection:"column",gap:5,justifyContent:"center",flex:"0 0 auto"}}>
@@ -8491,8 +8710,8 @@ function App() {
                      tip: b.referto===null ? "Il referto non e' ancora girato in questa sessione (parte da solo a fine lavorazione, o a mano da Regia). Clic: Regia."
                                            : "Segnalazioni dell'ultimo referto di questa sessione. Clic: Regia, dove sta il referto."},
                     {k:"altro", v:b.altro, l:"Altro", col:C.orange, onClick:()=>setTab("revisione"),
-                     tip: b.altro===null ? "Non posso contarlo: una delle tre code (siti mancanti, URL ambigui, profili personali) non e' ancora stata letta. Clic: Da guardare."
-                                         : "Siti mancanti + URL ambigui + profili personali (le classificazioni da decidere stanno in Da guardare, a parte). Clic: Da guardare."},
+                     tip: b.altro===null ? "Non posso contarlo: una delle code (siti mancanti, URL ambigui, profili personali, classificazioni da decidere) non e' ancora stata letta. Clic: Da guardare."
+                                         : "Tutte le code di Da guardare: siti mancanti + URL ambigui + profili personali + classificazioni da decidere (lo stesso numero del badge). Clic: Da guardare."},
                   ].map(x=>(
                     <button key={x.k} onClick={x.onClick} title={x.tip}
                       style={{display:"flex",alignItems:"baseline",gap:6,padding:"2px 8px",borderRadius:5,cursor:"pointer",background:C.surface,border:`1px solid ${C.border}`}}>
@@ -9262,16 +9481,18 @@ function App() {
                           {/* Stesso selettore di Ricerca Aziende: senza, i contatti delle
                               run passate restavano invisibili e non c'era modo di
                               rimandarli a HubSpot o Lemlist dall'interfaccia. */}
-                          <Selettore label="Run" valore={contattiTutteRun?"tutte":"corrente"}
+                          <Selettore label="Run" valore={contattiSoloAperti?"aperto":(contattiTutteRun?"tutte":"corrente")}
                             opzioni={[
+                              {v:"aperto",   testo:"Lavoro aperto", titolo:"Tutte le run, senza gli inviati: quello che aspetta ancora qualcosa (si legge all'ingresso)"},
                               {v:"corrente", testo:"Corrente", titolo:"Solo i contatti trovati in questa run"},
-                              {v:"tutte",    testo:"Tutte",    titolo:"Tutti i contatti del database, di qualunque run"},
+                              {v:"tutte",    testo:"Tutte",    titolo:"Tutti i contatti del database, di qualunque run, inviati compresi (circa 2,6 MB)"},
                             ]}
                             onChange={async v=>{
-                              const attiva = v==="tutte";
-                              if (attiva===contattiTutteRun) return;
-                              contattiTutteRunRef.current = attiva;  // subito: il fetch lo legge ora
-                              setContattiTutteRun(attiva);
+                              if (v==="aperto" ? contattiSoloAperti : (!contattiSoloAperti && (v==="tutte")===contattiTutteRun)) return;
+                              contattiSoloApertiRef.current = v==="aperto";   // subito: il fetch li legge ora
+                              contattiTutteRunRef.current = v==="tutte";
+                              setContattiSoloAperti(v==="aperto");
+                              setContattiTutteRun(v==="tutte");
                               await fetchContattiRun();
                             }} C={C}/>
                           {/* La X non e' un vezzo: la casella resta piena fra un
@@ -9303,9 +9524,9 @@ function App() {
                             if (!n) return null;
                             return (
                               <button onClick={timbraDatoreOk}
-                                title="Segna che hai guardato il datore dichiarato e che va bene: queste righe perdono il ⚠ ed escono dal filtro e dal referto."
+                                title="Segna che hai guardato il datore dichiarato e che va bene: queste righe perdono il ⚠, escono dal passo «Da guardare» (e dal referto) e passano al passo che gli spetta; da lì «Cerca email» le prende."
                                 style={{...BTN.base,...BTN.blu,padding:"7px 12px"}}>
-                                ✓ Datore ok ({n})
+                                ✓ Ho guardato ({n})
                               </button>
                             );
                           })()}
@@ -9338,121 +9559,119 @@ function App() {
                             title="Incolla un elenco di id contatto (da una query) e seleziona quelle righe"
                             style={{...BTN.base,...BTN.grigio}}>⌸ Da elenco</button>
                           <button onClick={deleteSelected} style={{...BTN.base,...BTN.rosso}}>🗑 {contattiSelected.size>0?`Elimina (${contattiSelected.size})`:"Elimina"}</button>
-                          {/* «In coda email»: tolto il 22/10/2026, RIMESSO il 17/11/2026.
-                              Non e' un ripensamento: e' cambiato il vincolo che lo
-                              aveva fatto togliere. A ottobre si selezionava e si
-                              lanciava nello stesso momento, quindi la coda era un
-                              passaggio in piu'. Oggi i contatti da scremare sono
-                              quasi novecento, la selezione si fa in piu' riprese, e
-                              una selezione vive solo dentro la pagina: basta un
-                              filtro o un ricaricamento e si ricomincia. La coda sta
-                              nel database, quindi regge fra una sessione e l'altra.
-                              Un intervento deciso sotto un vincolo va rivalutato
-                              quando il vincolo cambia, non difeso per coerenza. */}
-                          {(()=>{
-                            const accodabili = contattiRun.rows.filter(r =>
-                              contattiSelected.has(r.id) && CODA_EMAIL_DA.includes(r.stato));
-                            if (!contattiSelected.size) return null;
-                            return (
-                              <button onClick={accodaPerEmail} disabled={!accodabili.length}
-                                title="Mette i contatti selezionati nella coda della ricerca email. La coda resta nel database: puoi selezionare oggi, aggiungerne altri domani e lanciare una volta sola."
-                                style={{...BTN.base, ...(accodabili.length ? BTN.blu : BTN.spento)}}>
-                                ⧉ In coda email ({accodabili.length})
-                              </button>
-                            );
-                          })()}
-                          {/* La ricerca vera. Il conteggio mostra la coda, non la
-                              selezione: senza selezione e' quello che verra'
-                              lavorato, ed e' bene vederlo prima di premere. */}
-                          {(()=>{
-                            const inCoda = contattiRun.rows.filter(r=>r.stato==="enrichment_richiesto").length;
-                            const n = contattiSelected.size > 0 ? contattiSelected.size : inCoda;
-                            return (
-                              <button onClick={avviaRicercaEmailPersone} disabled={!n}
-                                title={n ? "Avvia la ricerca sull'agente: Dropcontact, poi Lemlist, poi Apollo. Consuma crediti."
-                                         : "Nessun contatto da cercare: selezionane almeno uno nella tabella"}
-                                style={{...BTN.base, ...(n ? BTN.verde : BTN.spento),
-                                  cursor: n ? "pointer" : "not-allowed"}}>
-                                ▶ Avvia ricerca{n?` (${n})`:""}
-                              </button>
-                            );
-                          })()}
-                          {/* Invio manuale a HubSpot + Lemlist. L'auto-invio copre il caso
-                              normale, ma senza un comando esplicito i contatti di un secondo
-                              giro restavano bloccati senza via d'uscita. Senza selezione manda
-                              tutti quelli in email_trovata/email_non_trovata; chi e' gia'
-                              "inviato" resta fuori. */}
-                          <button onClick={avviaLemlist} title="Invia a HubSpot e Lemlist i contatti con ricerca email conclusa" style={{...BTN.base,...BTN.verde}}>⇪ Contatti a HubSpot + Lemlist{contattiSelected.size>0?` (${contattiSelected.size})`:""}</button>
+                          {/* 17/12/2026 (v7.2): «⧉ In coda email» e «▶ Avvia ricerca» sono spariti da qui. Al loro posto UN pulsante verde, «✉ Cerca email (N)», sotto il
+                              passo «Da cercare email»: scrive la coda e lancia l'agente di fila (vedi `cercaEmailAUnTempo`). «▶ Riprendi la ricerca» sta sotto «In ricerca»,
+                              il pulsante dell'invio a HubSpot + Lemlist sotto «Pronti». Il commento del 17/11 su perche' la coda sta nel database vale ancora: la coda
+                              (stato `enrichment_richiesto`) e' proprio il passo «In ricerca», e regge fra una sessione e l'altra. */}
                           <button onClick={()=>setLeadsFullscreen(f=>!f)} style={{...BTN.base,...BTN.grigio,padding:"7px 10px",fontSize:13}} title={leadsFullscreen?"Esci da schermo intero":"Schermo intero"}>{leadsFullscreen?"⤡":"⤢"}</button>
                         </div>
                       </div>
-                      {/* Filtro stato */}
+                      {/* ── I PASSI DELLE PERSONE — 17/12/2026 (v7.2, decisione 8 di Alberto) ──────────────────────────────────────────────
+                          Prima, in questo punto, c'erano i chip di STATO (Trovato · In coda email · Email trovata · Email non trovata · Inviato · Invio fallito)
+                          e il chip giallo «⚠ Da guardare». Parlavano la lingua del database, non quella del lavoro: «Trovato» e «Email non trovata» non dicono
+                          cosa fare. Ora cinque caselle in fila, nell'ordine in cui una persona avanza — Da guardare → Da cercare email → In ricerca → Pronti →
+                          Inviati — e, staccato e piu' spento, il cassetto «Fermi». Ogni contatto sta in UN passo solo (`passoPersona`, e l'ordine dei controlli e'
+                          scritto li'). Lo STATO del singolo contatto resta nella sua colonna in tabella. Regola dei filtri della casa: grigio da spento,
+                          colorato da acceso, il numero si vede sempre (zero compreso; «—» solo se la tabella non e' stata ancora letta: tre esiti). Un secondo
+                          clic sulla casella accesa la spegne. Ogni passo porta sotto di se' il pulsante del passo, dello stesso colore che ha sempre avuto
+                          (BTN: verde = parte qualcosa fuori e si paga). */}
                       {(()=>{
-                        const TUTTI_STATI = [
-                          {k:"trovato",           label:"Trovato",           desc:"scraping ok, email non cercata",   col:"#60a5fa"},
-                          {k:"enrichment_richiesto",label:"In coda email",   desc:"in attesa ricerca email",          col:"#c084fc"},
-                          {k:"email_trovata",     label:"Email trovata",     desc:"email trovata con successo",       col:"#10b981"},
-                          {k:"email_non_trovata", label:"Email non trovata", desc:"ricerca email fallita",            col:"#f59e0b"},
-                          {k:"inviato",           label:"Inviato",           desc:"aggiunto a Lemlist e HubSpot",     col:"#a78bfa"},
-                          // v5.48 — rosso pieno, non grigio come gli altri in
-                          // attesa: non e' una coda, e' una lavorazione andata
-                          // male. Stessa scelta del chip «Errore HubSpot»
-                          // sulle aziende, e per la stessa ragione.
-                          //
-                          // La causa, misurata il 26/10/2026 su un invio di
-                          // 1.411 contatti generici: 1.403 partiti con ZERO
-                          // errori quando l'azienda era su HubSpot, 8 falliti
-                          // su 8 quando non c'era. Separazione netta, nessuna
-                          // eccezione — quindi la descrizione dice dove
-                          // guardare, invece di lasciarlo indovinare.
-                          {k:"invio_errore",      label:"Invio fallito",     desc:"spesso l'azienda non e' su HubSpot", col:"#ef4444"},
-                        ];
+                        const caricati = !!contattiRun.loaded && !contattiRun.loading;
+                        const conti = {guardare:0, cercare:0, ricerca:0, pronti:0, inviati:0, fermi:0};
+                        if (caricati) contattiRun.rows.forEach(r => { conti[passoDi(r)]++; });
+                        // Ambito «aperto»: le righe inviate NON sono in memoria, il numero degli Inviati viene da un conteggio (`contattiRun.inviati`).
+                        const soloAperto = caricati && contattiRun.ambito === "aperto";
+                        if (soloAperto) conti.inviati = contattiRun.inviati;
+                        // Gli INVII FALLITI dentro «Fermi», separati e in rosso: uno stato terminale che si perde fra migliaia di scartati e' uno stato cieco
+                        // (v5.48: 8 contatti fermi per giorni e nessuna vista li mostrava). Il numero si vede sempre, zero compreso.
+                        const falliti = caricati ? contattiRun.rows.filter(r => r.stato === "invio_errore").length : null;
+                        const sel = selezioneCercaEmail(contattiRun.rows, contattiSelected, passoDi);
+                        const nCerca = sel.partono.length;
+                        const saltatiGuardare = sel.conSelezione && sel.saltati.guardare ? frasiSaltati({guardare: sel.saltati.guardare})[0] : null;
+                        const casella = (x) => {
+                          const on = passoFiltro === x.k;
+                          const n = caricati ? conti[x.k] : null;
+                          return (
+                            <button onClick={async ()=>{
+                                // «Inviati» in ambito «aperto»: le righe inviate si leggono SOLO a richiesta, come prima (circa 2,6 MB): si passa a «tutte».
+                                if (x.k === "inviati" && soloAperto && passoFiltro !== "inviati") {
+                                  contattiSoloApertiRef.current = false; contattiTutteRunRef.current = true;
+                                  setContattiSoloAperti(false); setContattiTutteRun(true);
+                                  setPassoFiltro("inviati");
+                                  await fetchContattiRun();
+                                  return;
+                                }
+                                setPassoFiltro(f => f===x.k ? null : x.k);
+                              }}
+                              title={n===null ? "Non ho ancora letto le persone (o la lettura e' fallita): premi ↻ Aggiorna."
+                                              : (x.k === "inviati" && soloAperto ? "Inviati: " + n + " (conteggio). Clic: legge le righe inviate di tutte le run (circa 2,6 MB) e le mostra."
+                                                                                  : `${x.nome}: ${n}. Clic: mostra solo questo passo nella tabella; un secondo clic lo spegne.`)}
+                              style={{display:"flex",flexDirection:"column",alignItems:"flex-start",width:"100%",padding:"6px 10px",borderRadius:8,textAlign:"left",cursor:"pointer",
+                                border:`1px ${x.k==="fermi"?"dashed":"solid"} ${on?x.col:"rgba(148,163,184,0.2)"}`,
+                                background:on?`${x.col}18`:"transparent", color:on?x.col:"#64748b"}}>
+                              <span style={{fontSize:10,fontWeight:700,lineHeight:1.2}}>{x.nome}</span>
+                              <span style={{fontSize:20,fontWeight:700,lineHeight:1.2,color:(n===null||n===0)?"#475569":(on?x.col:"#94a3b8")}}>{n===null?"—":n}</span>
+                              <span style={{fontSize:10,fontWeight:400,opacity:0.8,marginTop:2,lineHeight:1.25}}>{x.riga}</span>
+                              {x.k === "fermi" && (
+                                <span style={{fontSize:9,fontWeight:700,marginTop:2,lineHeight:1.2,color:falliti ? "#ef4444" : "#475569"}}>
+                                  {falliti===null ? "—" : falliti} invio fallito
+                                </span>
+                              )}
+                            </button>
+                          );
+                        };
+                        const sotto = (k) => {
+                          if (k === "cercare") return (
+                            <>
+                              <button onClick={cercaEmailAUnTempo} disabled={!nCerca}
+                                title={nCerca
+                                  ? "Scrive la coda e avvia la ricerca sull'agente: Dropcontact, poi Lemlist, poi Apollo. Consuma crediti, e a ricerca finita l'auto-invio manda le persone a HubSpot + Lemlist: parte posta a nome tuo. Con una selezione cerca solo i selezionati di questo passo; i ⚠ restano sempre fuori."
+                                  : (sel.conSelezione ? "Nessuno dei selezionati è in «Da cercare email»." : "Nessuno da cercare: il passo è vuoto.")}
+                                style={{...BTN.base, ...(nCerca ? BTN.verde : BTN.spento), cursor:nCerca?"pointer":"not-allowed"}}>
+                                ✉ Cerca email ({nCerca})
+                              </button>
+                              {saltatiGuardare && <span style={{fontSize:9,color:C.yellow,lineHeight:1.25}}>{saltatiGuardare}</span>}
+                            </>
+                          );
+                          if (k === "ricerca" && caricati && conti.ricerca > 0) return (
+                            <button onClick={riprendiRicercaEmail}
+                              title="Rilancia l'agente su chi è già in coda per la ricerca email (serve se una ricerca si è interrotta). Se l'agente sta già cercando risponde «già in corso». Consuma crediti."
+                              style={{...BTN.base, ...BTN.verde}}>
+                              ▶ Riprendi la ricerca ({conti.ricerca})
+                            </button>
+                          );
+                          if (k === "pronti") return (
+                            /* Invio manuale a HubSpot + Lemlist. L'auto-invio copre il caso normale, ma senza un comando esplicito i contatti di un
+                               secondo giro restavano bloccati senza via d'uscita. Senza selezione manda tutti quelli in email_trovata/email_non_trovata;
+                               chi e' gia' "inviato" resta fuori. */
+                            <button onClick={avviaLemlist} title="Invia a HubSpot e Lemlist i contatti con ricerca email conclusa" style={{...BTN.base,...BTN.verde}}>⇪ Contatti a HubSpot + Lemlist{contattiSelected.size>0?` (${contattiSelected.size})`:""}</button>
+                          );
+                          return null;
+                        };
+                        const colonna = (x, ultimo) => (
+                          <React.Fragment key={x.k}>
+                            <div style={{flex:"1 1 0",minWidth:130,display:"flex",flexDirection:"column",gap:5,alignItems:"stretch"}}>
+                              {casella(x)}
+                              {sotto(x.k)}
+                            </div>
+                            {!ultimo && <span style={{alignSelf:"flex-start",marginTop:22,color:"#475569",fontSize:13}}>→</span>}
+                          </React.Fragment>
+                        );
+                        const descrFiltro = passoFiltro === "tutti" ? "tutti i passi"
+                          : passoFiltro ? `solo «${[...PASSI_PERSONE, PASSO_FERMI].find(x=>x.k===passoFiltro)?.nome}»`
+                          : "il lavoro aperto (senza Inviati e Fermi)";
                         return (
-                          <div style={{display:"flex",flexWrap:"wrap",gap:6,padding:"6px 0 4px",justifyContent:"flex-start"}}>
-                            {/* «Da guardare» sta QUI, in mezzo ai chip di stato, e non
-                                piu' nella barra in alto: e' un filtro come gli altri e
-                                si usa insieme a loro — «Trovato» piu' «Da guardare»
-                                vuol dire «i nuovi su cui c'e' qualcosa da controllare».
-                                Spostato il 18/11 perche' Alberto lo cercava li'.
-                                La forma e' quella dei vicini (etichetta, conteggio,
-                                descrizione sotto): un pulsante che si comporta come un
-                                chip deve somigliare a un chip. Il colore giallo lo
-                                distingue, perche' non filtra uno stato ma un sospetto. */}
-                            {(()=>{
-                              const n = contattiRun.rows.filter(daGuardare).length;
-                              const on = soloDiscordi;
-                              return (
-                                <button onClick={()=>setSoloDiscordi(v=>!v)} disabled={!n && !on}
-                                  title="Solo le righe con qualcosa da guardare: datore dichiarato diverso, azienda che raccoglie omonime, o nome che sembra una ragione sociale. Da guardare prima di mandarle: dopo non si correggono piu'."
-                                  style={{display:"flex",flexDirection:"column",alignItems:"flex-start",padding:"5px 10px",borderRadius:6,
-                                    // ESATTAMENTE lo stile dei vicini: spento e' grigio,
-                                    // acceso prende il suo colore. Prima restava giallo
-                                    // anche da spento, «per farsi notare»: con sette chip
-                                    // accanto che obbediscono alla regola «colore = acceso»,
-                                    // quell'eccezione non si leggeva come un avviso, si
-                                    // leggeva come un filtro attivo che non lo era.
-                                    // Un'interfaccia si impara dalla regola, non dai casi
-                                    // speciali.
-                                    border:`1px solid ${on?"#fbbf24":"rgba(148,163,184,0.2)"}`,
-                                    background:on?"#fbbf2418":"transparent",
-                                    color:on?"#fbbf24":"#64748b",
-                                    cursor:n||on?"pointer":"default"}}>
-                                  <span style={{fontSize:10,fontWeight:700,lineHeight:1.2}}>⚠ Da guardare{n>0?` ${n}`:""}</span>
-                                  <span style={{fontSize:8,fontWeight:400,opacity:0.75,marginTop:2,lineHeight:1.2}}>datore, omonimia o nome d'azienda</span>
-                                </button>
-                              );
-                            })()}
-                            {TUTTI_STATI.map(({k,label,desc,col})=>{
-                              const on = contattiStatoFilter.has(k);
-                              const cnt = contattiRun.rows.filter(r=>r.stato===k).length;
-                              return (
-                                <button key={k} onClick={()=>setContattiStatoFilter(prev=>{const n=new Set(prev);on?n.delete(k):n.add(k);return n;})}
-                                  style={{display:"flex",flexDirection:"column",alignItems:"flex-start",padding:"5px 10px",borderRadius:6,border:`1px solid ${on?col:"rgba(148,163,184,0.2)"}`,background:on?`${col}18`:"transparent",color:on?col:"#64748b",cursor:"pointer",textAlign:"left"}}>
-                                  <span style={{fontSize:10,fontWeight:700,lineHeight:1.2}}>{label}{cnt>0?` ${cnt}`:""}</span>
-                                  <span style={{fontSize:8,fontWeight:400,opacity:0.75,marginTop:2,lineHeight:1.2}}>{desc}</span>
-                                </button>
-                              );
-                            })}
+                          <div style={{padding:"4px 0 4px"}}>
+                            <div style={{display:"flex",gap:6,alignItems:"flex-start"}}>
+                              {PASSI_PERSONE.map((x,i) => colonna(x, i === PASSI_PERSONE.length - 1))}
+                              <div style={{flex:"0 0 150px",marginLeft:14,paddingLeft:14,borderLeft:"1px solid rgba(148,163,184,0.15)",opacity:0.9}}>{casella(PASSO_FERMI)}</div>
+                            </div>
+                            <div style={{fontSize:9,color:C.muted,marginTop:5}}>
+                              Tabella: {descrFiltro}.
+                              {caricati && contattiRun.ambito === "corrente" && " I numeri sono quelli della sola run corrente, non dell'archivio: scegli «Lavoro aperto» nel selettore Run."}
+                              {soloAperto && " Letto il lavoro aperto di tutte le run; gli Inviati sono un conteggio, le righe si leggono con un clic sul passo."}
+                              {!caricati && " Le persone non sono ancora state lette: ↻ Aggiorna."}
+                            </div>
                           </div>
                         );
                       })()}
@@ -9534,7 +9753,7 @@ function App() {
                                 {contattiRun.loading
                                   ? <tr><td colSpan={8} style={{padding:"14px 10px",textAlign:"center",color:C.muted}}>Caricamento...</td></tr>
                                   : sorted.length===0
-                                    ? <tr><td colSpan={8} style={{padding:"14px 10px",textAlign:"center",color:C.muted}}>Nessun contatto — clicca ↻ per caricare</td></tr>
+                                    ? <tr><td colSpan={8} style={{padding:"14px 10px",textAlign:"center",color:C.muted}}>{contattiRun.rows.length ? "Nessun contatto in questo passo" : "Nessun contatto — clicca ↻ per caricare"}</td></tr>
                                     : sorted.map((ct,i,tutte)=>{
                                         const sel = contattiSelected.has(ct.id);
                                         const ordineVisibile = tutte.map(r=>r.id);
@@ -9592,7 +9811,7 @@ function App() {
                                             <td style={{padding:"5px 8px",color:C.muted,whiteSpace:"nowrap"}}>
                                               {daGuardare(ct) && (
                                                 <span title={motiviDaGuardare(ct).map(m => "• " + m).join("\n") +
-                                                        "\n\nPuo' essere un caso buono — una controllata, un gruppo, un secondo impiego. Guarda, e se va bene archivialo con «✓ Datore ok»."}
+                                                        "\n\nPuo' essere un caso buono — una controllata, un gruppo, un secondo impiego. Guarda, e se va bene archivialo con «✓ Ho guardato»."}
                                                       style={{color:C.yellow,marginRight:4,cursor:"help"}}>⚠</span>
                                               )}
                                               {ct.companies?.nome||"—"}
@@ -12038,9 +12257,11 @@ function App() {
                     let righe = contattiRowsRef.current || [];
                     let mappa = new Map(righe.map(r=>[String(r.id), r.id]));
                     let mancanti = chiesti.filter(id=>!mappa.has(id));
-                    if (mancanti.length && !contattiTutteRunRef.current) {
+                    if (mancanti.length && (!contattiTutteRunRef.current || contattiSoloApertiRef.current)) {
                       contattiTutteRunRef.current = true;
                       setContattiTutteRun(true);
+                      contattiSoloApertiRef.current = false;   // v7.2: da «lavoro aperto» a tutto, inviati compresi
+                      setContattiSoloAperti(false);
                       pushLog("info","⌸ Contatti non caricati — passo a tutte le run");
                       const nuove = await fetchContattiRun();
                       righe = nuove && nuove.length ? nuove : (contattiRowsRef.current || righe);
@@ -12050,7 +12271,7 @@ function App() {
                     const trovati = chiesti.filter(id=>mappa.has(id)).map(id=>mappa.get(id));
                     setContattiSelected(new Set(trovati));
                     if (trovati.length) {        // via i filtri che li nasconderebbero
-                      setContattiStatoFilter(new Set());
+                      setPassoFiltro("tutti");   // v7.2: prima «via i chip di stato»; i passi nascondono Inviati e Fermi, che qui servono
                       setContattiSearch("");
                     }
                     setSelezionaDaElenco(s=>({...s, esito:{chiesti:chiesti.length, trovati:trovati.length, mancanti}}));
