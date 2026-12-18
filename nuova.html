@@ -414,6 +414,35 @@ function facebookSembraPec(email) {
   }
   return false;
 }
+// ── SITO PROPOSTO DALLA MAIL: INIZIO
+// 18/12/2026 (v7.9). Caso vero: RENOVE GROUP S.R.L. id 10742, azienda `sito_mancante` con sito d'importazione `solarfotonica.com` (illeggibile, e di un
+// dominio DIVERSO). Alle 11:22 UTC Alberto salva da Facebook `info@renovegroup.it`: l'estensione scrive solo `email_generica` (+ fonte) e il contatto Info,
+// l'azienda resta `sito_mancante`, non va al classificatore, non va su HubSpot, e il contatto Info resta bloccato («l'azienda non e' ancora su HubSpot»).
+// TODOS.IT 10736 era andata avanti solo perche' qualcuno aveva scritto a mano `todos.it`. Alberto: «Proponi, confermo io».
+// Funzione PURA: dalla mail generica ricava il dominio che POTREBBE essere il sito e lo PROPONE. «Non si presume mai un indirizzo»: non scrive niente;
+// il pulsante «Usa questo sito» passa da `salvaSito` (la stessa strada del sito scritto a mano), cioe' solo col clic di Alberto.
+//   · null: niente mail; casella gratuita (gmail, libero…); PEC (regola sul suffisso, `facebookSembraPec`, non un elenco); dominio uguale a `sito_web`.
+//   · discorda: `sito_web` esiste ed e' un dominio DIVERSO (RENOVE): la proposta lo dice, il pulsante resta, decide Alberto.
+// L'elenco delle caselle gratuite: in pagina c'e' solo `CASELLE_PERSONALI`, dentro un componente e con voci non adatte qui («aruba», «me»): ne serve uno
+// a livello di modulo, e questo e' il suo.
+const DOMINI_CASELLA_GRATUITA = new Set(['gmail','googlemail','libero','tiscali','hotmail','outlook','live','yahoo','ymail','icloud','me','mac','msn',
+  'alice','tin','virgilio','fastwebnet','fastweb','email','inwind','iol','supereva','aol','gmx','mail','protonmail','proton','zoho','libero-mail']);
+function dominioDiSito(v) {
+  return String(v || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0].replace(/[ .]+$/, '');
+}
+function sitoProposto(az) {
+  const mail = String((az && az.email_generica) || '').trim().toLowerCase();
+  if (!mail.includes('@')) return null;
+  const dominio = dominioDiSito(mail.split('@').pop());
+  if (!dominio || !dominio.includes('.')) return null;
+  if (DOMINI_CASELLA_GRATUITA.has(dominio.split('.')[0])) return null;
+  if (facebookSembraPec(mail)) return null;
+  const attuale = dominioDiSito(az.sito_web);
+  if (attuale && attuale === dominio) return null;
+  const fonte = String(az.email_generica_fonte || '').toLowerCase() === 'facebook' ? 'facebook' : 'mail';
+  return {dominio, fonte, discorda: !!attuale, sitoLista: attuale || null};
+}
+// ── SITO PROPOSTO DALLA MAIL: FINE
 // La citta' di Grizzly compare nel luogo scritto su Facebook? COPIA di `fbCittaNelLuogo` (estensione, facebook_auto.js) con le sue
 // due dipendenze (`fbNomeParole`, `fbSchiaccia`, `FB_FORME`). true/false; null = non si puo' dire (manca la citta' o il luogo).
 const FB_FORME = new Set(['srl','srls','spa','snc','sas','sapa','soc','societa','a','responsabilita',
@@ -551,7 +580,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "7.8";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "7.9";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -806,7 +835,7 @@ async function loadCodeQueue() {
       // trovato dal phantom resta in archivio e non lo legge nessuno — lavoro
       // fatto e invisibile. Vanno CHIESTI, altrimenti arrivano sempre vuoti e
       // il riquadro viola non comparirebbe mai.
-      tutte(`companies?stato=eq.sito_mancante&select=id,nome,citta,partita_iva,sito_web,settore,settore_motivazione,fatturato,sito_maps,maps_titolo,maps_indirizzo,maps_categoria,maps_telefono,maps_esito_il`),
+      tutte(`companies?stato=eq.sito_mancante&select=id,nome,citta,partita_iva,sito_web,email_generica,email_generica_fonte,settore,settore_motivazione,fatturato,sito_maps,maps_titolo,maps_indirizzo,maps_categoria,maps_telefono,maps_esito_il`),
       // v5.49 — si chiedono TUTTI E TRE i candidati, non solo quello di Phantom.
       //
       // Fino alla v5.48 la coda scaricava il solo `linkedin_url_pb`. Gli altri
@@ -9556,7 +9585,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.8</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.9</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -12049,8 +12078,9 @@ function App() {
           };
 
           // Salva sito mancante
-          const salvaSito = async (companyId) => {
-            const sito = normalizeSitoWeb((codeSitoEdit[companyId]||"").trim());
+          // v7.9: `proposto` = il dominio di `sitoProposto` (clic su «Usa questo sito»); senza, il sito scritto a mano. Una strada sola.
+          const salvaSito = async (companyId, proposto) => {
+            const sito = normalizeSitoWeb((proposto || codeSitoEdit[companyId]||"").trim());
             if(!sito) return;
             // Reset settore=null per forzare riclassificazione con il nuovo sito.
             // Si azzerano anche icebreaker, settore_suggerito, note_verifica e
@@ -12998,6 +13028,17 @@ function App() {
                               {/* Un sito gia' presente in questa coda vuol dire che
                                   NON risponde: va mostrato, o non si sa cosa
                                   correggere. */}
+                              {(()=>{
+                                // v7.9: la proposta dalla mail generica (vedi `sitoProposto`). Si mostra e basta: scrive solo il clic.
+                                const sp = sitoProposto(az);
+                                if(!sp) return null;
+                                return <div style={{fontSize:9,marginTop:3,display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
+                                  <span style={{color:"#93c5fd"}}>{sp.fonte==="facebook"?"📘 da Facebook:":"da mail:"} <b style={{fontFamily:"'JetBrains Mono',monospace"}}>{sp.dominio}</b></span>
+                                  {sp.discorda&&<span style={{color:"#fbbf24"}}>⚠ diverso dal sito della lista: {sp.sitoLista}</span>}
+                                  <Btn color={C.accent} bg="rgba(59,130,246,0.12)" border="rgba(59,130,246,0.4)" small
+                                    onClick={()=>salvaSito(az.id, sp.dominio)}>Usa questo sito</Btn>
+                                </div>;
+                              })()}
                               {az.sito_web&&(
                                 <div style={{fontSize:9,color:"#fbbf24",marginTop:2,fontFamily:"'JetBrains Mono',monospace",
                                   overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}
