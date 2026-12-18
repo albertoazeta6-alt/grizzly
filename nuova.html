@@ -551,7 +551,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "7.6";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "7.7";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1797,6 +1797,21 @@ const numeriBarra = ({coda = {}, aziende = {}, persone = {}, referto, altro = {}
   };
 };
 // ── LA BARRA: FINE
+
+// ── DA GUARDARE: INIZIO
+// DA QUALE LINGUETTA SI APRE «DA GUARDARE» — 18/12/2026 (v7.7, pezzo 6). Prima si apriva sempre su Siti mancanti; il 18/12 Alberto aveva 11
+// classificazioni da sistemare e 0 siti: la scheda lo mandava nel posto sbagliato. Ora si apre sulla PRIMA linguetta, nell'ordine fisso qui
+// sotto, che ha qualcosa da guardare. Funzione PURA: niente React, niente rete; usa i badge che la pagina ha gia' in memoria (nessuna
+// lettura in piu'). TRE ESITI, non due: un badge `null` (non ancora letto) si SALTA, non vale «ha lavoro» e nemmeno «e' a zero». Se tutte
+// sono a zero o non lette si apre sulla prima, Siti mancanti. L'ordine e' quello deciso da Alberto: Siti mancanti · Classificazioni ·
+// LinkedIn · Facebook · Profili personali · Referto (le Classificazioni RESTANO qui: spostamento annullato il 18/12).
+const LINGUETTE_DA_GUARDARE = ["siti_mancanti", "classificazione", "url_ambigui", "facebook", "profili", "referto"];
+const linguettaDiApertura = (badge) => {
+  const b = badge || {};
+  const conLavoro = LINGUETTE_DA_GUARDARE.find(k => typeof b[k] === "number" && !isNaN(b[k]) && b[k] > 0);
+  return conLavoro || LINGUETTE_DA_GUARDARE[0];
+};
+// ── DA GUARDARE: FINE
 
 // ── LA PLANCIA: INIZIO
 // LA PLANCIA DELLE FASI — 18/12/2026 (v7.5, pezzo 5a). Decisione 5 di Alberto: per ogni fase «in coda · lavora/ferma/piantata · ultima attivita' ·
@@ -5594,6 +5609,26 @@ function App() {
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
   }, [riquadroGrande]);
+  // I BADGE DELLE LINGUETTE DI DA GUARDARE, come numeri o `null` (non letto) — 18/12/2026 (v7.7). Servono a `linguettaDiApertura` per
+  // scegliere dove aprire; nessuna lettura nuova, solo cio' che e' gia' in memoria (stessa fonte dei badge della barra e di «Altro»).
+  // `referto` = esito dell'ultimo referto COMPLETO di questa sessione: null finche' non e' girato (o se non ha potuto girare).
+  const badgeLinguette = (conReferto = true) => {
+    const n = v => (typeof v === "number" && !isNaN(v)) ? v : null;
+    return {
+      siti_mancanti:   codeQueue.loaded ? codeQueue.siti.length : n(queueCounts.siti),
+      classificazione: classifReview.loaded ? classifReview.rows.filter(daDecidere).length : n(queueCounts.classifDaRevedere),
+      url_ambigui:     codeQueue.loaded ? codeQueue.urlAmbigue.length : n(queueCounts.urlAmbigue),
+      facebook:        n(queueCounts.facebookDaDecidere),
+      profili:         profiliCoda.loaded && !profiliCoda.errore ? profiliCoda.rows.length : null,
+      referto:         conReferto ? n(giroRefertoRef.ultimoEsito) : null,
+    };
+  };
+  // Entrando in Da guardare da fuori si apre sulla prima linguetta con lavoro; se ci si e' gia' dentro non si sposta la linguetta
+  // sotto le mani di chi sta lavorando. «Altro» e' la somma delle sole code (il referto ne e' fuori, come dal 17/12): porta alla prima con lavoro.
+  const apriDaGuardare = (comeAltro = false) => {
+    if (comeAltro || tab !== "revisione") setCodeSubTab(linguettaDiApertura(badgeLinguette(!comeAltro)));
+    setTab("revisione");
+  };
   const pushAttenzione = (msg) => {
     pushLog("warn", msg);
     setAttenzioni(p => [{ts: new Date().toISOString(), msg}, ...p].slice(0, 200));
@@ -7255,7 +7290,7 @@ function App() {
       pushLog("info", "📶 Traffico Supabase di questa sessione: " + riassuntoTraffico().riga);
 
       if (!trovati) pushLog("ok", "✓ Referto: nessun problema fra quelli che so controllare");
-      else showToast(`⚠ Referto: ${trovati} problemi — guarda il riquadro`);
+      else showToast(`⚠ Referto: ${trovati} problemi — guarda Da guardare › Referto`);
       esito = trovati;
       // 17/12/2026 (v7.1): l'esito dell'ultimo referto COMPLETO di questa sessione, per la casella «Referto» della barra.
       // Sta su `giroRefertoRef` e non in uno stato nuovo perche' questo corpo viene estratto ed eseguito dai collaudi con un
@@ -7320,7 +7355,7 @@ function App() {
     // Tre esiti, non due. `null` vuol dire che non ha potuto girare, e tacere
     // in quel caso lascerebbe credere che sia andato tutto bene.
     if (trovati === null) {
-      pushLog("warn", "⬡ Il referto automatico non ha potuto girare: lancialo a mano dal riquadro «Da guardare»");
+      pushLog("warn", "⬡ Il referto automatico non ha potuto girare: lancialo a mano dal riquadro «Da guardare», linguetta Referto");
       return;
     }
     if (!trovati) return;   // niente da dire: resta la riga verde nel log
@@ -7329,7 +7364,7 @@ function App() {
     // si lavora su novecento contatti.
     await customConfirm(
       `Il referto ha trovato ${trovati} cos${trovati===1?"a":"e"} da guardare dopo «${motivo}».\n\n` +
-      `Il dettaglio è nel riquadro «Da guardare», in fondo al log: ogni voce dice quante righe riguarda e ne elenca le prime dieci.`);
+      `Il dettaglio è nel riquadro «Da guardare», linguetta Referto: ogni voce dice quante righe riguarda e ne elenca le prime dieci.`);
   }, [referto, pushLog, customConfirm]);
 
   // ── Ricerca dell'indirizzo email aziendale ────────────────────────────────
@@ -9387,7 +9422,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.6</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.7</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -9401,7 +9436,7 @@ function App() {
             ].map((t,i)=>{
               const active = tab===t.key;
               return (
-                <button key={i} className="tab-desktop" title={t.titolo} onClick={()=>setTab(t.key)} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:active?C.textHi:C.muted,borderBottom:active?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
+                <button key={i} className="tab-desktop" title={t.titolo} onClick={()=>t.key==="revisione"?apriDaGuardare():setTab(t.key)} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:active?C.textHi:C.muted,borderBottom:active?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
                   {t.label}
                   {t.badge>0&&<span style={{background:C.orange,color:"#07090f",borderRadius:8,fontSize:9,fontWeight:700,padding:"1px 5px",minWidth:16,textAlign:"center"}}>{t.badge}</span>}
                 </button>
@@ -9441,7 +9476,7 @@ function App() {
                   ].map((t,i)=>{
                     const active = tab===t.key;
                     return (
-                      <button key={i} onClick={()=>{setTab(t.key);setMenuOpen(false);}} style={{width:"100%",background:active?`${C.accent}18`:"none",border:"none",borderBottom:`1px solid ${C.border}`,cursor:"pointer",padding:"11px 16px",display:"flex",alignItems:"center",gap:8,fontSize:12,fontWeight:500,color:active?C.accent:C.text}}>
+                      <button key={i} onClick={()=>{ if(t.key==="revisione") apriDaGuardare(); else setTab(t.key); setMenuOpen(false);}} style={{width:"100%",background:active?`${C.accent}18`:"none",border:"none",borderBottom:`1px solid ${C.border}`,cursor:"pointer",padding:"11px 16px",display:"flex",alignItems:"center",gap:8,fontSize:12,fontWeight:500,color:active?C.accent:C.text}}>
                         {t.label}
                       </button>
                     );
@@ -9620,12 +9655,12 @@ function App() {
                 ])}
                 <div style={{display:"flex",flexDirection:"column",gap:5,justifyContent:"center",flex:"0 0 auto"}}>
                   {[
-                    {k:"referto", v:b.referto, l:"Referto", col:C.yellow, onClick:()=>setTab("regia"),
-                     tip: b.referto===null ? "Il referto non e' ancora girato in questa sessione (parte da solo a fine lavorazione, o a mano da Regia). Clic: Regia."
-                                           : "Segnalazioni dell'ultimo referto di questa sessione. Clic: Regia, dove sta il referto."},
-                    {k:"altro", v:b.altro, l:"Altro", col:C.orange, onClick:()=>setTab("revisione"),
+                    {k:"referto", v:b.referto, l:"Referto", col:C.yellow, onClick:()=>{ setCodeSubTab("referto"); setTab("revisione"); },
+                     tip: b.referto===null ? "Il referto non e' ancora girato in questa sessione (parte da solo a fine lavorazione, o a mano da Da guardare › Referto). Clic: Da guardare, linguetta Referto."
+                                           : "Segnalazioni dell'ultimo referto di questa sessione. Clic: Da guardare, linguetta Referto (dal 18/12, v7.7)."},
+                    {k:"altro", v:b.altro, l:"Altro", col:C.orange, onClick:()=>apriDaGuardare(true),
                      tip: b.altro===null ? "Non posso contarlo: una delle code (Facebook da decidere, siti mancanti, URL ambigui, profili personali, classificazioni da decidere) non e' ancora stata letta. Clic: Da guardare."
-                                         : "Tutte le code di Da guardare: Facebook da decidere + siti mancanti + URL ambigui + profili personali + classificazioni da decidere (lo stesso numero del badge). Clic: Da guardare."},
+                                         : "Tutte le code di Da guardare: Facebook da decidere + siti mancanti + URL ambigui + profili personali + classificazioni da decidere (lo stesso numero del badge; il referto ne e' fuori). Clic: la prima linguetta di Da guardare con lavoro."},
                   ].map(x=>(
                     <button key={x.k} onClick={x.onClick} title={x.tip}
                       style={{display:"flex",alignItems:"baseline",gap:6,padding:"2px 8px",borderRadius:5,cursor:"pointer",background:C.surface,border:`1px solid ${C.border}`}}>
@@ -11055,130 +11090,12 @@ function App() {
                       ))}
                     </div>}
 
-                    {/* ── DA GUARDARE ───────────────────────────────────────
-                        Occupa lo spazio che restava vuoto sotto i quattro
-                        contatori. Non e' un secondo log: raccoglie SOLO le
-                        righe su cui Grizzly ha deciso di non fare qualcosa, o
-                        l'ha fatto a meta', e la decisione finale e' di una
-                        persona.
-                        Il log vero tiene le ultime 100 righe: con 1.500
-                        contatti in invio si svuota in quattro minuti, e il
-                        5/11 ci siamo accorti che gli avvisi sparivano prima
-                        che qualcuno potesse leggerli. Questa lista non viene
-                        toccata da quell'alluvione. */}
-                    {riquadroGrande && <div onClick={()=>setRiquadroGrande(false)}
-                      style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:999}}/>}
-                    <div style={{background:attenzioni.length?(riquadroGrande?C.surface||C.bg:"rgba(245,158,11,0.07)"):C.bg,
-                                 border:`1px solid ${attenzioni.length?"rgba(245,158,11,0.35)":C.border}`,
-                                 borderRadius:6,overflow:"hidden",
-                                 ...(riquadroGrande
-                                   ? {position:"fixed",inset:"4vh 4vw",zIndex:1000,display:"flex",flexDirection:"column",
-                                      boxShadow:"0 20px 60px rgba(0,0,0,0.6)",background:C.bg}
-                                   : {marginTop:10})}}>
-                      <div style={{padding:"7px 12px",display:"flex",alignItems:"center",justifyContent:"space-between",
-                                   borderBottom:attenzioni.length?`1px solid rgba(245,158,11,0.2)`:"none"}}>
-                        <div style={{fontSize:9,fontWeight:700,letterSpacing:"0.1em",textTransform:"uppercase",
-                                     color:attenzioni.length?C.yellow:C.muted}}>
-                          👁 Da guardare {attenzioni.length>0 && (() => {
-                            const g = raggruppaAttenzioni(attenzioni);
-                            const ultimo = attenzioni.find(a => a.giro)?.giro;
-                            return `· ${g.length} voc${g.length===1?"e":"i"}` + (ultimo ? ` · referto ${fmtTime(ultimo).slice(0,5)}` : "");
-                          })()}
-                        </div>
-                        <div style={{display:"flex",gap:6}}>
-                        <button onClick={()=>setRiquadroGrande(v=>!v)}
-                          title={riquadroGrande ? "Torna al riquadro piccolo (Esc)" : "Apri a schermo intero"}
-                          style={{fontSize:9,fontWeight:700,color:C.text,background:"transparent",
-                                  border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 7px",cursor:"pointer"}}>
-                          {riquadroGrande ? "✕ Chiudi" : "⛶"}
-                        </button>
-                        {attenzioni.length>0 && (
-                          <button onClick={()=>{
-                            // Il testo da portare altrove: in una mail, in un
-                            // biglietto, in una chat. Senza, l'unico modo di
-                            // riferire un problema e' riscriverlo a mano —
-                            // ed e' cosi' che i dettagli si perdono.
-                            const testo = [...attenzioni].reverse()
-                              .map(a => `${fmtTime(a.ts)}  ${a.msg}`).join("\n");
-                            navigator.clipboard.writeText(testo)
-                              .then(()=>showToast(`✓ ${attenzioni.length} righe copiate`))
-                              .catch(()=>showToast("✕ Copia non riuscita"));
-                          }}
-                            title="Copia tutte le righe negli appunti, dalla più vecchia alla più recente"
-                            style={{fontSize:9,fontWeight:700,color:C.text,background:"transparent",
-                                    border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 7px",cursor:"pointer"}}>
-                            Copia
-                          </button>
-                        )}
-                        <button onClick={referto} disabled={refertoInCorso}
-                          title="Controlla su Supabase caselle condivise, invii ad aziende in trattativa, contatti «inviato» senza id HubSpot, stati che affermano contatti inesistenti"
-                          style={{fontSize:9,fontWeight:700,color:"#5eead4",background:"rgba(20,184,166,0.12)",
-                                  border:"1px solid rgba(20,184,166,0.3)",borderRadius:3,padding:"2px 7px",cursor:refertoInCorso?"wait":"pointer",opacity:refertoInCorso?0.5:1}}>
-                          {refertoInCorso ? "Referto…" : "Referto"}
-                        </button>
-                        {attenzioni.length>0 && (
-                          <button onClick={()=>setAttenzioni([])}
-                            title="Svuota: una lista che non si puo' chiudere, dopo un po', si smette di guardarla"
-                            style={{fontSize:9,fontWeight:700,color:C.muted,background:"transparent",
-                                    border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 7px",cursor:"pointer"}}>
-                            Svuota
-                          </button>
-                        )}
-                        </div>
-                      </div>
-                      {attenzioni.length===0
-                        ? <div style={{padding:"9px 12px",fontSize:10,color:C.muted}}>
-                            Niente da guardare. Qui finiscono i casi su cui decidi tu.
-                          </div>
-                        : <div style={riquadroGrande ? {flex:1,overflowY:"auto"} : {maxHeight:132,overflowY:"auto"}}>
-                            {raggruppaAttenzioni(attenzioni).map((g,i)=>{
-                              const a = g.testa;
-                              const chiave = g.id || ("s" + i);
-                              const aperto = !!gruppiAperti[chiave];
-                              const fs = riquadroGrande ? 12 : 10;
-                              return (
-                              <div key={chiave} style={{borderTop:i?`1px solid rgba(245,158,11,0.10)`:"none"}}>
-                                <div onClick={g.righe.length ? ()=>setGruppiAperti(p=>({...p,[chiave]:!p[chiave]})) : undefined}
-                                  style={{padding:"4px 12px",fontSize:fs,color:C.text,display:"flex",gap:8,alignItems:"baseline",
-                                          cursor:g.righe.length?"pointer":"default"}}>
-                                  <span style={{fontSize:fs,color:C.yellow,flexShrink:0,width:10}}>
-                                    {g.righe.length ? (aperto ? "▾" : "▸") : ""}
-                                  </span>
-                                  <span style={{fontSize:9,color:C.muted,fontFamily:"'JetBrains Mono',monospace",flexShrink:0}}>
-                                    {fmtTime(a.ts).slice(0,5)}
-                                  </span>
-                                  <span style={{whiteSpace:"pre-wrap"}}>{a.msg}</span>
-                                  <span style={{marginLeft:"auto",display:"flex",gap:4,flexShrink:0}}>
-                                  {(a.azioni||[]).map(az => azioniFatte[az.id]
-                                    ? <span key={az.id} style={{fontSize:9,color:C.muted}}>✓ fatto</span>
-                                    : <button key={az.id} onClick={(e)=>{ e.stopPropagation(); eseguiDalReferto(az); }}
-                                        title="Scrive in archivio: il referto non segnalerà più queste righe. Si può annullare dal database."
-                                        style={{...BTN.base,...BTN.blu,padding:"1px 7px",fontSize:9}}>
-                                        {az.etichetta}
-                                      </button>)}
-                                  </span>
-                                </div>
-                                {aperto && g.righe.map((r,j)=>(
-                                  <div key={j} style={{padding:"2px 12px 2px 46px",fontSize:fs,color:C.text,display:"flex",gap:6,alignItems:"baseline"}}>
-                                    <span style={{whiteSpace:"pre-wrap",opacity:(r.azioni||[]).some(az=>azioniFatte[az.id])?0.45:1}}>
-                                      {r.msg.replace(/^\s*·\s*/, "· ")}
-                                    </span>
-                                    {r.link && <a href={r.link} target="_blank" rel="noopener noreferrer" onClick={e=>e.stopPropagation()}
-                                      title="Apri su LinkedIn, per guardare" style={{fontSize:fs-1,color:C.accent||"#60a5fa",textDecoration:"none",flexShrink:0}}>↗</a>}
-                                    <span style={{marginLeft:"auto",display:"flex",gap:4,flexShrink:0}}>
-                                    {(r.azioni||[]).map(az => azioniFatte[az.id]
-                                      ? <span key={az.id} style={{fontSize:9,color:C.muted}}>{az.colonna==="stato"?"scartato":"✓ fatto"}</span>
-                                      : <button key={az.id} onClick={(e)=>{ e.stopPropagation(); eseguiDalReferto(az); }}
-                                          title={az.titoloTasto||""}
-                                          style={{...BTN.base,...BTN.blu,padding:"0 6px",fontSize:9}}>
-                                          {az.etichetta}
-                                        </button>)}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>);
-                            })}
-                          </div>}
+                    {/* 18/12/2026 (v7.7, pezzo 6): il riquadro con le segnalazioni e il tasto «Referto» e' passato in Da guardare, ultima linguetta
+                        (`codeSubTab==='referto'`). Qui resta solo il rimando: due copie dello stesso riquadro si sarebbero contraddette. */}
+                    <div style={{marginTop:10,fontSize:11,color:C.muted}}>
+                      📋 Il referto è in <button onClick={()=>{ setCodeSubTab("referto"); setTab("revisione"); }}
+                        title="Apre Da guardare, linguetta Referto"
+                        style={{background:"none",border:"none",padding:0,cursor:"pointer",color:C.accent||"#60a5fa",fontSize:11,textDecoration:"underline"}}>Da guardare › Referto</button>
                     </div>
                   </div>
                   {/* Divisore e pannello destro esistono solo da aperto: chiusi,
@@ -12272,7 +12189,8 @@ function App() {
             <div style={{display:"flex",flexDirection:"column",height:"100%",animation:"fadeIn .2s ease",position:"relative"}}>
 
               {/* ── OVERLAY PIPELINE IN CORSO ── */}
-              {pipelineCorso&&(
+              {/* 18/12/2026: il Referto resta usabile con la pipeline in corso (in Regia lo era sempre). */}
+              {pipelineCorso&&codeSubTab!=='referto'&&(
                 <div style={{position:"absolute",inset:0,zIndex:20,background:"rgba(5,15,30,0.72)",backdropFilter:"blur(2px)",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:10,borderRadius:4}}>
                   <div style={{fontSize:28}}>⏳</div>
                   <div style={{fontSize:14,fontWeight:700,color:"#93c5fd",letterSpacing:"0.02em"}}>Pipeline in corso</div>
@@ -12291,6 +12209,9 @@ function App() {
                   {key:"url_ambigui", icon:"🔗", label:"LinkedIn", badge:codeQueue.urlAmbigue?.length||0},
                   {key:"facebook", icon:"📘", label:"Facebook", badge:queueCounts.facebookDaDecidere||0},
                   {key:"profili", icon:"👤", label:"Profili personali", badge:profiliCoda.rows.length},
+                  // 18/12/2026 (v7.7): ultima linguetta. Il numero e' l'esito dell'ultimo referto completo di questa sessione, «—» se non
+                  // e' ancora girato o non ha potuto girare (null non e' zero); fuori dal badge di «Da guardare» e da «Altro», come la casella «Referto».
+                  {key:"referto", icon:"📋", label:"Referto", badge:badgeLinguette().referto, sempre:true},
                 ].map(st=>{
                   const active = codeSubTab===st.key;
                   return (
@@ -12300,11 +12221,151 @@ function App() {
                         background: active?"linear-gradient(135deg,#2563eb,#3b82f6)":"rgba(37,99,235,0.10)",
                         transition:"all 0.15s"}}>
                       <span>{st.icon}</span>{st.label}
-                      {st.badge>0&&<span style={{background:"rgba(0,0,0,0.25)",borderRadius:8,fontSize:9,fontWeight:700,padding:"1px 5px",minWidth:14,textAlign:"center"}}>{st.badge}</span>}
+                      {(st.sempre ? true : st.badge>0)&&<span style={{background:"rgba(0,0,0,0.25)",borderRadius:8,fontSize:9,fontWeight:700,padding:"1px 5px",minWidth:14,textAlign:"center"}}>{st.badge===null?"—":st.badge}</span>}
                     </button>
                   );
                 })}
               </div>
+
+              {/* ── REFERTO (18/12/2026, v7.7, pezzo 6): ultima linguetta di Da guardare. Era un riquadro in Regia; stesse funzioni (`referto`,
+                  `refertoAutomatico`), stessi timbri, stesso riassunto del traffico. Il referto automatico a fine lavorazione NON cambia
+                  (mai su timer, pausa minima 3 minuti). ── */}
+              {codeSubTab==='referto'&&(
+                <div style={{flex:1,minHeight:0,overflowY:"auto",padding:"12px 16px"}}>
+                  <div style={{fontSize:11,color:C.muted,lineHeight:1.6,marginBottom:10,maxWidth:900}}>
+                    Dodici controlli sull'archivio (caselle condivise, invii oltre «lead», «inviato» senza id HubSpot, contatti senza azienda, datori e domini che si contraddicono…).
+                    Parte da solo a fine lavorazione, mai su timer (pausa minima 3 minuti), o a mano col tasto «Referto».{" "}
+                    <b style={{color:C.text}}>{giroRefertoRef.ultimoEsito==null
+                      ? "Non è ancora girato in questa sessione (o non ha potuto girare): «—» non è zero."
+                      : `Ultimo referto completo di questa sessione: ${giroRefertoRef.ultimoEsito} problem${giroRefertoRef.ultimoEsito===1?"a":"i"}.`}</b>
+                  </div>
+                    {/* ── IL RIQUADRO DEL REFERTO (ex «Da guardare» di Regia, spostato qui il 18/12/2026, v7.7) ──────────────
+                        Occupa lo spazio che restava vuoto sotto i quattro
+                        contatori. Non e' un secondo log: raccoglie SOLO le
+                        righe su cui Grizzly ha deciso di non fare qualcosa, o
+                        l'ha fatto a meta', e la decisione finale e' di una
+                        persona.
+                        Il log vero tiene le ultime 100 righe: con 1.500
+                        contatti in invio si svuota in quattro minuti, e il
+                        5/11 ci siamo accorti che gli avvisi sparivano prima
+                        che qualcuno potesse leggerli. Questa lista non viene
+                        toccata da quell'alluvione. */}
+                    {riquadroGrande && <div onClick={()=>setRiquadroGrande(false)}
+                      style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:999}}/>}
+                    <div style={{background:attenzioni.length?(riquadroGrande?C.surface||C.bg:"rgba(245,158,11,0.07)"):C.bg,
+                                 border:`1px solid ${attenzioni.length?"rgba(245,158,11,0.35)":C.border}`,
+                                 borderRadius:6,overflow:"hidden",
+                                 ...(riquadroGrande
+                                   ? {position:"fixed",inset:"4vh 4vw",zIndex:1000,display:"flex",flexDirection:"column",
+                                      boxShadow:"0 20px 60px rgba(0,0,0,0.6)",background:C.bg}
+                                   : {marginTop:0})}}>
+                      <div style={{padding:"7px 12px",display:"flex",alignItems:"center",justifyContent:"space-between",
+                                   borderBottom:attenzioni.length?`1px solid rgba(245,158,11,0.2)`:"none"}}>
+                        <div style={{fontSize:9,fontWeight:700,letterSpacing:"0.1em",textTransform:"uppercase",
+                                     color:attenzioni.length?C.yellow:C.muted}}>
+                          👁 Da guardare {attenzioni.length>0 && (() => {
+                            const g = raggruppaAttenzioni(attenzioni);
+                            const ultimo = attenzioni.find(a => a.giro)?.giro;
+                            return `· ${g.length} voc${g.length===1?"e":"i"}` + (ultimo ? ` · referto ${fmtTime(ultimo).slice(0,5)}` : "");
+                          })()}
+                        </div>
+                        <div style={{display:"flex",gap:6}}>
+                        <button onClick={()=>setRiquadroGrande(v=>!v)}
+                          title={riquadroGrande ? "Torna al riquadro piccolo (Esc)" : "Apri a schermo intero"}
+                          style={{fontSize:9,fontWeight:700,color:C.text,background:"transparent",
+                                  border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 7px",cursor:"pointer"}}>
+                          {riquadroGrande ? "✕ Chiudi" : "⛶"}
+                        </button>
+                        {attenzioni.length>0 && (
+                          <button onClick={()=>{
+                            // Il testo da portare altrove: in una mail, in un
+                            // biglietto, in una chat. Senza, l'unico modo di
+                            // riferire un problema e' riscriverlo a mano —
+                            // ed e' cosi' che i dettagli si perdono.
+                            const testo = [...attenzioni].reverse()
+                              .map(a => `${fmtTime(a.ts)}  ${a.msg}`).join("\n");
+                            navigator.clipboard.writeText(testo)
+                              .then(()=>showToast(`✓ ${attenzioni.length} righe copiate`))
+                              .catch(()=>showToast("✕ Copia non riuscita"));
+                          }}
+                            title="Copia tutte le righe negli appunti, dalla più vecchia alla più recente"
+                            style={{fontSize:9,fontWeight:700,color:C.text,background:"transparent",
+                                    border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 7px",cursor:"pointer"}}>
+                            Copia
+                          </button>
+                        )}
+                        <button onClick={referto} disabled={refertoInCorso}
+                          title="Controlla su Supabase caselle condivise, invii ad aziende in trattativa, contatti «inviato» senza id HubSpot, stati che affermano contatti inesistenti"
+                          style={{fontSize:9,fontWeight:700,color:"#5eead4",background:"rgba(20,184,166,0.12)",
+                                  border:"1px solid rgba(20,184,166,0.3)",borderRadius:3,padding:"2px 7px",cursor:refertoInCorso?"wait":"pointer",opacity:refertoInCorso?0.5:1}}>
+                          {refertoInCorso ? "Referto…" : "Referto"}
+                        </button>
+                        {attenzioni.length>0 && (
+                          <button onClick={()=>setAttenzioni([])}
+                            title="Svuota: una lista che non si puo' chiudere, dopo un po', si smette di guardarla"
+                            style={{fontSize:9,fontWeight:700,color:C.muted,background:"transparent",
+                                    border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 7px",cursor:"pointer"}}>
+                            Svuota
+                          </button>
+                        )}
+                        </div>
+                      </div>
+                      {attenzioni.length===0
+                        ? <div style={{padding:"9px 12px",fontSize:10,color:C.muted}}>
+                            Niente da guardare. Qui finiscono i casi su cui decidi tu.
+                          </div>
+                        : <div style={riquadroGrande ? {flex:1,overflowY:"auto"} : {minHeight:132,maxHeight:"calc(100vh - 400px)",overflowY:"auto"}}>
+                            {raggruppaAttenzioni(attenzioni).map((g,i)=>{
+                              const a = g.testa;
+                              const chiave = g.id || ("s" + i);
+                              const aperto = !!gruppiAperti[chiave];
+                              const fs = riquadroGrande ? 12 : 10;
+                              return (
+                              <div key={chiave} style={{borderTop:i?`1px solid rgba(245,158,11,0.10)`:"none"}}>
+                                <div onClick={g.righe.length ? ()=>setGruppiAperti(p=>({...p,[chiave]:!p[chiave]})) : undefined}
+                                  style={{padding:"4px 12px",fontSize:fs,color:C.text,display:"flex",gap:8,alignItems:"baseline",
+                                          cursor:g.righe.length?"pointer":"default"}}>
+                                  <span style={{fontSize:fs,color:C.yellow,flexShrink:0,width:10}}>
+                                    {g.righe.length ? (aperto ? "▾" : "▸") : ""}
+                                  </span>
+                                  <span style={{fontSize:9,color:C.muted,fontFamily:"'JetBrains Mono',monospace",flexShrink:0}}>
+                                    {fmtTime(a.ts).slice(0,5)}
+                                  </span>
+                                  <span style={{whiteSpace:"pre-wrap"}}>{a.msg}</span>
+                                  <span style={{marginLeft:"auto",display:"flex",gap:4,flexShrink:0}}>
+                                  {(a.azioni||[]).map(az => azioniFatte[az.id]
+                                    ? <span key={az.id} style={{fontSize:9,color:C.muted}}>✓ fatto</span>
+                                    : <button key={az.id} onClick={(e)=>{ e.stopPropagation(); eseguiDalReferto(az); }}
+                                        title="Scrive in archivio: il referto non segnalerà più queste righe. Si può annullare dal database."
+                                        style={{...BTN.base,...BTN.blu,padding:"1px 7px",fontSize:9}}>
+                                        {az.etichetta}
+                                      </button>)}
+                                  </span>
+                                </div>
+                                {aperto && g.righe.map((r,j)=>(
+                                  <div key={j} style={{padding:"2px 12px 2px 46px",fontSize:fs,color:C.text,display:"flex",gap:6,alignItems:"baseline"}}>
+                                    <span style={{whiteSpace:"pre-wrap",opacity:(r.azioni||[]).some(az=>azioniFatte[az.id])?0.45:1}}>
+                                      {r.msg.replace(/^\s*·\s*/, "· ")}
+                                    </span>
+                                    {r.link && <a href={r.link} target="_blank" rel="noopener noreferrer" onClick={e=>e.stopPropagation()}
+                                      title="Apri su LinkedIn, per guardare" style={{fontSize:fs-1,color:C.accent||"#60a5fa",textDecoration:"none",flexShrink:0}}>↗</a>}
+                                    <span style={{marginLeft:"auto",display:"flex",gap:4,flexShrink:0}}>
+                                    {(r.azioni||[]).map(az => azioniFatte[az.id]
+                                      ? <span key={az.id} style={{fontSize:9,color:C.muted}}>{az.colonna==="stato"?"scartato":"✓ fatto"}</span>
+                                      : <button key={az.id} onClick={(e)=>{ e.stopPropagation(); eseguiDalReferto(az); }}
+                                          title={az.titoloTasto||""}
+                                          style={{...BTN.base,...BTN.blu,padding:"0 6px",fontSize:9}}>
+                                          {az.etichetta}
+                                        </button>)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>);
+                            })}
+                          </div>}
+                    </div>
+                </div>
+              )}
 
               {/* ── FACEBOOK (17/12/2026, v7.4, pezzo 4): le decisioni che prima si prendevano nell'estensione. Una riga alla volta. ── */}
               {codeSubTab==='facebook'&&(
