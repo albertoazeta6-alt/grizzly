@@ -551,7 +551,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "7.4";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "7.5";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1591,6 +1591,171 @@ const numeriBarra = ({coda = {}, aziende = {}, persone = {}, referto, altro = {}
 };
 // ── LA BARRA: FINE
 
+// ── LA PLANCIA: INIZIO
+// LA PLANCIA DELLE FASI — 18/12/2026 (v7.5, pezzo 5a). Decisione 5 di Alberto: per ogni fase «in coda · lavora/ferma/piantata · ultima attivita' ·
+// fine stimata», su tutto l'archivio. Alberto vuole sapere «se sta facendo qualcosa o se si e' piantato».
+// IL MECCANISMO (deciso con Alberto il 18/12: «guardare se il lavoro avanza, non da quanto gira»): niente soglia fissa in minuti uguale per tutte
+// (su lavorazioni lunghe darebbe falsi allarmi: «dobbiamo pensare un meccanismo diverso»). Si guarda il RITMO MISURATO di ogni fase e si
+// dichiara «piantata» (rosso) SOLO dove c'e' una PROVA; dove la prova non c'e' il verdetto piu' duro e' «silenzio» (grigio):
+//   · Pagina LinkedIn: c'e' un'azienda inviata a Phantom e senza esito da oltre il p95 misurato (80 min). La prova e' quell'azienda, e si nomina.
+//   · Classificazione: coda piena e nessun `classificato_il` nuovo da oltre il p99 (23 min), MA solo se una pagina Grizzly e' al comando: il
+//     classificatore lo fa partire la pagina (`alComandoPer("Auto-avvio classificatore")`); senza pagina al comando non parte e non e' «piantato».
+//   · Scraper, Facebook, ricerca email, HubSpot: mai rosso. Lo Scraper puo' tacere a lungo su aziende senza persone, Facebook non timbra le «non
+//     trovate», la ricerca email non ha un timbro suo, HubSpot lo scrive Make a lotti. TRE ESITI: «non so dire» non diventa «e' rotto».
+// Scraper e Facebook lavorano solo nei feriali 8–20 (orari di una persona, regola fissa): fuori orario sono «fuori_orario», mai silenzio.
+// Una lettura fallita e' `null` (mostrata «—»), mai «ferma». La fine stimata e' coda × mediana storica, scritta «circa»: una stima non e' una misura.
+// Funzione PURA, estratta da `test_plancia.js`. `ritmo` (facoltativo) sostituisce la riga di FASI_PLANCIA: serve ai collaudi.
+//   fase               chiave di FASI_PLANCIA
+//   coda               quante aspettano (numero | null = lettura fallita)
+//   ultimaAttivita     ms o stringa ISO dell'ultimo timbro della fase (null = mai)
+//   piuVecchioInCorso  solo Phantom: {nome, dal} l'azienda inviata da piu' tempo e senza esito, o null
+//   piuVecchioInCoda   {nome, dal}: l'elemento in coda da piu' tempo, col suo timbro d'INGRESSO in coda, letto dall'ARCHIVIO (non da quando questa
+//                      pagina l'ha vista). Il silenzio si conta da max(ultima attivita', ingresso del piu' vecchio): un import appena fatto non e'
+//                      «piantato» (il piu' vecchio e' appena entrato) e un'attesa vera non sparisce con un ricaricamento. 18/12: MINGIOX S.R.L. (5396)
+//                      in linkedin_ko aspettava HubSpot da 4 giorni e la prima versione diceva «in coda da 1 min» perche' contava dalla pagina.
+//                      null = non si sa da quando: «in coda», mai silenzio.
+//   STATI: «ferma» = SOLO coda 0 (niente da fare). Coda > 0 dentro il ritmo = «in_coda» (grigio-azzurro: non c'e' prova che lavori, ne' un allarme).
+//   alComando          true/false/null: questa pagina e' al comando? (solo Classificazione)
+//   inPausa, occupataDaAltro   la pagina ha messo in pausa / un'altra fase occupa la pipeline (solo Classificazione: l'auto-avvio aspetta)
+const FASI_PLANCIA = [
+  {chiave:"classificazione", nome:"Classificazione", mediana:6, lento:23*60, piantata:"comando", dallaPagina:true, stimaPer:"azienda", orario:false,
+   misura:"18/12/2026: fra due aziende mediana 6 s, p99 23 min"},
+  {chiave:"phantom", nome:"Pagina LinkedIn", mediana:19*60, lento:80*60, piantata:"prova", stimaPer:"lotto", orario:false,
+   misura:"18/12/2026: da invio a esito mediana 19 min, p95 80 min (un lotto, non una azienda)"},
+  {chiave:"hubspot", nome:"HubSpot", mediana:null, lento:10*60, provvisoria:true, piantata:null, stimaPer:"azienda", orario:false,
+   misura:"ritmo non misurabile (Make scrive a lotti, 0 s fra due righe): soglia provvisoria 10 min = ATTESA_SYNC_HUBSPOT"},
+  {chiave:"scraper", nome:"Scraper", mediana:null, lento:6*60, piantata:null, stimaPer:"azienda", orario:true,
+   misura:"18/12/2026: fra due persone mediana 0 s, p99 6 min; il ritmo per azienda non e' misurato, niente stima"},
+  {chiave:"facebook", nome:"Facebook", mediana:12, lento:38*60, piantata:null, stimaPer:"azienda", orario:true,
+   misura:"18/12/2026: fra due aziende guardate mediana 12 s, p99 38 min (le «non trovate» non si timbrano)"},
+  {chiave:"email", nome:"Ricerca email", mediana:null, lento:10*60, provvisoria:true, piantata:null, stimaPer:"azienda", orario:false,
+   misura:"nessun timbro proprio (solo aggiornato_il, approssimato) e nessun ritmo misurato: soglia provvisoria 10 min"},
+];
+const inOrarioDiLavoro = (ms) => { const d = new Date(ms); const g = d.getDay(); return g >= 1 && g <= 5 && d.getHours() >= 8 && d.getHours() < 20; };
+const minutiTesto = (min) => min < 1 ? "meno di 1 min" : min < 90 ? `circa ${Math.round(min)} min` : `circa ${Math.round(min / 60)} h`;
+const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, adesso, alComando, ritmo, piuVecchioInCoda, inPausa, occupataDaAltro}) => {
+  const def = FASI_PLANCIA.find(f => f.chiave === fase);
+  const esito = (stato, perche, extra) => ({stato, perche, silenzioMin:null, fineStimataMin:null, fineTesto:null, azienda:null, ...extra});
+  if (!def) return esito(null, "fase sconosciuta");
+  const r = {...def, ...(ritmo || {})};
+  const ora = typeof adesso === "number" ? adesso : Date.now();
+  if (typeof coda !== "number" || isNaN(coda)) return esito(null, "non ho potuto leggere i numeri di questa fase: non so dire, non e' «ferma»");
+  const ts = v => { if (v === null || v === undefined) return null; const t = typeof v === "number" ? v : Date.parse(v); return isNaN(t) ? null : t; };
+  const ultima = ts(ultimaAttivita);
+  const inCorso = piuVecchioInCorso ? ts(piuVecchioInCorso.dal) : null;
+  const min = ms => ms / 60000;
+  let fineStimataMin = null;
+  if (r.mediana > 0 && coda > 0) fineStimataMin = min((r.stimaPer === "lotto" ? 1 : coda) * r.mediana * 1000);
+  const dati = {fineStimataMin, fineTesto: fineStimataMin === null ? null : minutiTesto(fineStimataMin)};
+  if (coda === 0 && inCorso === null) return esito("ferma", "niente in coda: niente da fare", dati);
+  const lento = r.lento * 1000;
+  const provv = r.provvisoria ? " (soglia provvisoria: il ritmo di questa fase non e' misurato)" : "";
+  // la PROVA di Phantom: un'azienda inviata e senza esito oltre il p95 misurato
+  if (r.piantata === "prova" && inCorso !== null) {
+    const nome = piuVecchioInCorso.nome || "un'azienda";
+    const trascorso = ora - inCorso;
+    if (trascorso > lento)
+      return esito("piantata", `${nome} e' stata inviata a Phantom ${Math.round(min(trascorso))} min fa e non ha ancora un esito: oltre il p95 misurato (${Math.round(min(lento))} min)`,
+        {...dati, azienda: nome, silenzioMin: min(trascorso)});
+    return esito("lavora", `${nome} e' da ${Math.round(min(trascorso))} min da Phantom: dentro il ritmo normale (fino a ${Math.round(min(lento))} min)`, {...dati, azienda: nome});
+  }
+  // lavora = un timbro nuovo dentro il ritmo normale della fase
+  if (ultima !== null && ora - ultima <= lento)
+    return esito("lavora", `ultimo timbro ${Math.round(min(ora - ultima))} min fa, dentro il ritmo normale (${Math.round(min(lento))} min)${provv}`, dati);
+  if (r.orario && !inOrarioDiLavoro(ora))
+    return esito("fuori_orario", "fuori dai feriali 8–20: la fase lavora solo negli orari di una persona, non e' un guasto", dati);
+  if (r.dallaPagina) {
+    if (inPausa) return esito("in_coda", "in pausa: niente parte da solo finche' non premi Riprendi", dati);
+    if (occupataDaAltro) return esito("in_coda", "aspetta: un'altra fase occupa la pipeline, il classificatore parte dopo", dati);
+    if (alComando === false) return esito("in_coda", "nessuna pagina Grizzly al comando: il classificatore parte solo da una pagina al comando", dati);
+    if (alComando !== true) return esito(null, "non so se una pagina Grizzly e' al comando (controllo non riuscito o in corso)", dati);
+  }
+  const ingresso = piuVecchioInCoda ? ts(piuVecchioInCoda.dal) : null;
+  const chi = piuVecchioInCoda && piuVecchioInCoda.nome ? piuVecchioInCoda.nome : null;
+  const azienda = chi;
+  // senza il timbro d'ingresso non si sa da quanto aspetta: si parte da adesso, quindi mai silenzio per un'attesa che non si e' vista
+  const rif = ingresso === null ? ora : Math.max(ultima || 0, ingresso);
+  const silenzio = ora - rif;
+  const piuVecchia = chi ? `; la piu' vecchia in coda: ${chi} (dal ${new Date(ingresso).toLocaleDateString("it-IT")})` : "";
+  if (silenzio <= lento)
+    return esito("in_coda", ingresso === null
+      ? `in coda: non so da quando (nessun timbro d'ingresso letto), nessun timbro nuovo${provv}`
+      : `in coda, nessun timbro nuovo da ${Math.round(min(silenzio))} min: dentro il ritmo normale (${Math.round(min(lento))} min); non c'e' prova che stia lavorando${provv}${piuVecchia}`,
+      {...dati, azienda, silenzioMin: min(silenzio)});
+  if (r.piantata === "comando")
+    return esito("piantata", `coda piena e nessun timbro da ${Math.round(min(silenzio))} min, oltre il p99 misurato (${Math.round(min(lento))} min), con una pagina al comando${piuVecchia}`, {...dati, azienda, silenzioMin: min(silenzio)});
+  // 18/12/2026 — il tooltip di MINGIOX diceva «silenzio da 5523 min (4 giorni)»: oltre 90 min si scrive in ore, oltre 2 giorni in giorni
+  const durata = silenzio >= 2*24*60*60000 ? `${Math.round(silenzio / 86400000)} giorni` : min(silenzio) >= 90 ? `${Math.round(min(silenzio) / 60)} h` : `${Math.round(min(silenzio))} min`;
+  return esito("silenzio", `silenzio da ${durata}, oltre il ritmo normale (${Math.round(min(lento))} min): non c'e' una prova che sia rotto${provv}${piuVecchia}`, {...dati, azienda, silenzioMin: min(silenzio)});
+};
+// ── LA PLANCIA: FINE
+
+// La plancia sullo schermo — 18/12/2026. Colori per stato (come da disegno): verde lavora · grigio ferma · ROSSO piantata · grigio con ⏱ silenzio ·
+// grigio chiaro fuori orario · «—» non letto. Il rosso e' solo di «piantata», cioe' solo dove c'e' una prova.
+const STILE_PLANCIA = {
+  lavora:       {col:"#22c55e", bg:"rgba(34,197,94,0.12)",  bordo:"rgba(34,197,94,0.45)", segno:"●", parola:"lavora"},
+  ferma:        {col:"#94a3b8", bg:"transparent",           bordo:"#1e2a3a",              segno:"○", parola:"ferma"},
+  in_coda:      {col:"#7dd3fc", bg:"rgba(125,211,252,0.08)",bordo:"rgba(125,211,252,0.35)",segno:"…", parola:"in coda"},
+  piantata:     {col:"#ef4444", bg:"rgba(239,68,68,0.14)",  bordo:"rgba(239,68,68,0.6)",  segno:"✕", parola:"PIANTATA"},
+  silenzio:     {col:"#94a3b8", bg:"rgba(148,163,184,0.08)",bordo:"#334155",              segno:"⏱", parola:"silenzio"},
+  fuori_orario: {col:"#64748b", bg:"rgba(100,116,139,0.06)",bordo:"#1e2a3a",              segno:"☾", parola:"fuori orario"},
+  nullo:        {col:"#4b5e78", bg:"transparent",           bordo:"#1e2a3a",              segno:"—", parola:"non letta"},
+};
+const stilePlancia = (riga) => STILE_PLANCIA[riga.stato || "nullo"];
+const quandoPlancia = (ms, adesso) => {
+  if (!ms) return "mai";
+  const m = Math.max(0, Math.round((adesso - ms) / 60000));
+  const fa = m < 90 ? `${m} min fa` : m < 2880 ? `${Math.round(m / 60)} h fa` : `${Math.round(m / 1440)} giorni fa`;
+  return `${fa} (${new Date(ms).toLocaleString("it-IT", {day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit"})})`;
+};
+const tooltipPlancia = (riga, adesso) => {
+  const t = Date.parse(riga.ultima);
+  return `${riga.nome} — ${stilePlancia(riga).parola}\nPerché: ${riga.perche}\nIn coda: ${riga.coda === null ? "non letta" : riga.coda}\nUltima attività: ${isNaN(t) ? "nessuna" : quandoPlancia(t, adesso)}`
+    + `${riga.chiave === "email" ? " (approssimata: la ricerca email non ha un timbro suo, si usa l'aggiornamento dei contatti)" : ""}`
+    + `\nFine stimata: ${riga.fineTesto ? `${riga.fineTesto} (stima: coda × tempo mediano storico, non una misura)` : "non stimabile"}`
+    + `\nRitmo di riferimento: ${riga.misura}`;
+};
+const ChipsPlancia = ({plancia}) => {
+  if (!plancia.letta) return <div style={{marginTop:6,fontSize:10,color:C.muted}} title="Il primo giro della plancia parte appena la pagina e' al comando o ha controllato il lucchetto (entro un minuto).">Fasi: lettura in corso…</div>;
+  return (
+    <div style={{marginTop:6,display:"flex",flexWrap:"wrap",gap:5}}>
+      {plancia.righe.map(r => { const s = stilePlancia(r); return (
+        <span key={r.chiave} title={tooltipPlancia(r, plancia.vistoIl)}
+          style={{display:"inline-flex",alignItems:"center",gap:4,fontSize:10,padding:"2px 7px",borderRadius:10,whiteSpace:"nowrap",cursor:"help",
+            color:s.col,background:s.bg,border:`1px solid ${s.bordo}`,fontWeight:r.stato==="piantata"?700:400}}>
+          <span>{s.segno}</span><span>{r.nome}</span><b style={{fontWeight:700}}>{r.coda === null ? "—" : r.coda}</b>
+          {r.stato==="piantata" && r.azienda && <span style={{opacity:.9}}>· {r.azienda}</span>}
+        </span>); })}
+    </div>
+  );
+};
+const TabellaPlancia = ({plancia}) => {
+  const th = {textAlign:"left",fontSize:9,fontWeight:700,letterSpacing:".06em",textTransform:"uppercase",color:C.muted,padding:"4px 8px",borderBottom:`1px solid ${C.border}`};
+  const td = {fontSize:11,padding:"5px 8px",borderBottom:`1px solid ${C.border}`,verticalAlign:"top",color:C.text};
+  return (
+    <div style={{flexShrink:0,marginBottom:12,border:`1px solid ${C.border}`,borderRadius:6,background:C.surface,overflowX:"auto"}}>
+      <div style={{fontSize:11,fontWeight:700,color:C.textHi,padding:"6px 8px 2px"}}>Plancia <span style={{fontWeight:400,color:C.muted}}>— tutto l'archivio, riletta ogni minuto{plancia.letta ? `, ultima lettura ${new Date(plancia.vistoIl).toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"})}` : ""}</span></div>
+      <div style={{fontSize:10,color:C.muted,padding:"0 8px 4px"}} title="ferma = coda 0, niente da fare · in coda = c'e' da fare ma non c'e' prova che qualcuno lavori · lavora = timbro nuovo dentro il ritmo · silenzio = coda e nessun timbro oltre il ritmo, senza prova che sia rotto · PIANTATA = solo con una prova · fuori orario = Scraper e Facebook lavorano solo nei feriali 8–20">
+        <span style={{color:STILE_PLANCIA.lavora.col}}>● lavora</span> · <span style={{color:STILE_PLANCIA.in_coda.col}}>… in coda</span> · <span style={{color:STILE_PLANCIA.ferma.col}}>○ ferma (coda 0)</span> · <span style={{color:STILE_PLANCIA.silenzio.col}}>⏱ silenzio</span> · <span style={{color:STILE_PLANCIA.fuori_orario.col}}>☾ fuori orario</span> · <span style={{color:STILE_PLANCIA.piantata.col}}>✕ PIANTATA (solo con una prova)</span></div>
+      <table style={{width:"100%",borderCollapse:"collapse"}}>
+        <thead><tr><th style={th}>Fase</th><th style={th}>In coda</th><th style={th}>Stato</th><th style={th}>Perché</th><th style={th}>Ultima attività</th><th style={th}>Fine stimata</th></tr></thead>
+        <tbody>
+          {!plancia.letta && <tr><td style={td} colSpan={6}>Lettura in corso… (il primo giro parte entro un minuto)</td></tr>}
+          {plancia.letta && plancia.righe.map(r => { const s = stilePlancia(r); const t = Date.parse(r.ultima); return (
+            <tr key={r.chiave}>
+              <td style={{...td,fontWeight:600,whiteSpace:"nowrap"}}>{r.nome}</td>
+              <td style={{...td,fontWeight:700}}>{r.coda === null ? "—" : r.coda}</td>
+              <td style={{...td,whiteSpace:"nowrap"}}><span style={{color:s.col,fontWeight:700,padding:"1px 7px",borderRadius:10,border:`1px solid ${s.bordo}`,background:s.bg}}>{s.segno} {s.parola}</span></td>
+              <td style={{...td,color:r.stato==="piantata"?C.red:C.text}}>{r.perche}</td>
+              <td style={{...td,whiteSpace:"nowrap"}} title={r.chiave==="email" ? "Approssimata: la ricerca email non ha un timbro suo, si usa l'aggiornamento dei contatti" : r.misura}>{isNaN(t) ? "nessuna" : quandoPlancia(t, plancia.vistoIl)}{r.chiave==="email" ? " ≈" : ""}</td>
+              <td style={{...td,whiteSpace:"nowrap"}} title="Stima: coda × tempo mediano storico. Non e' una misura.">{r.fineTesto || "—"}</td>
+            </tr>); })}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
 // ── I PASSI DELLE PERSONE: INIZIO
 // PERSONE A PASSI — 17/12/2026 (v7.2). Decisione 8 di Alberto: «Da guardare → Da cercare email → In ricerca → Pronti → Inviati; cassetto
 // Fermi». Funzioni PURE (niente React, niente rete), estratte da `test_passi_persone.js`.
@@ -2085,6 +2250,10 @@ function App() {
   const [settingEdit, setSettingEdit] = useState({}); // {chiave: valore_editato}
   // Code di Revisione
   const [codeQueue, setCodeQueue] = useState({siti:[], urlAmbigue:[], contatti:[], rilanciaReady:false, loading:false, loaded:false});
+  // LA PLANCIA (v7.5, 18/12/2026): il risultato dell'ultimo giro, una riga per fase (vedi `statoFase`). `letta` false = nessun giro ancora fatto.
+  const [plancia, setPlancia] = useState({letta:false, righe:[], vistoIl:0});
+  const queueCountsRef = React.useRef(null);    // la coda Scraper la legge gia' fetchQueueCounts: la plancia la riusa, non la rilegge
+  const giroPlanciaRef = React.useRef(null);
   const [queueCounts, setQueueCounts] = useState({siti:null, urlAmbigue:null, contatti:null, bassaConf:null, mediaConf:null, classifDaRevedere:null, classifMaiVerif:null, codaScraper:null, prontiMaiInviati:null, facebookDaDecidere:null, loaded:false});
   const [codeSitoEdit, setCodeSitoEdit] = useState({}); // {company_id: url_string}
   const [sitoPreview, setSitoPreview] = useState(null); // company id con preview aperta
@@ -4802,6 +4971,107 @@ function App() {
     return () => { clearTimeout(t); syncs.forEach(clearTimeout); };
   }, []);
 
+  // ── LA PLANCIA: la lettura, agganciata al giro del lucchetto (60 secondi) ──────────────────────────────────────────────────────
+  // 18/12/2026 (v7.5). PESO × FREQUENZA: solo numeri e UN valore per volta, mai tabelle — 11 richieste per giro (la coda Scraper e' quella che
+  // fetchQueueCounts legge gia' ogni 15 s, non si rilegge). Nessun timer nuovo: parte dal giro del lucchetto, che c'e' gia' ogni 60 s, e il
+  // lucchetto ci dice anche se questa pagina e' al comando (serve al verdetto della Classificazione).
+  // Le code ricalcano il codice di oggi, non una regola inventata:
+  //   · classificazione = `stato in (nuovo,sito_updated) & settore null & sito_web non vuoto` (agente `get_da_classificare`, webapp `fetchClassificaCount`)
+  //   · pagina LinkedIn = stato classificata (la coda che auto-Phantom prende) + inviati senza esito in stato nuovo/sito_updated. NON si conta
+  //     «inviato senza esito» in qualunque stato: il 18/12 SIDEROS MACHINERY (8227, stato `esclusa`, inviata il 3/12, mai un esito) sarebbe
+  //     risultata «piantata» per sempre, ed e' un'azienda uscita dal flusso
+  //   · HubSpot = STATI_DA_SINCRONIZZARE (linkedin_upd, settore_aggiornato, linkedin_ko)
+  //   · Scraper = scraper_coda_il non nullo (queueCounts.codaScraper) · Facebook da girare = facebook_coda_il non nullo e facebook_proposta nulla
+  //   · ricerca email = contacts stato enrichment_richiesto
+  const leggiPlancia = async (alComando) => {
+    const {url, key} = getSbCreds(); if (!url || !key) return;
+    const h = {apikey:key, Authorization:`Bearer ${sbBearer()}`};
+    // TRE ESITI: null = lettura fallita (mai 0). Con Range 0-0 un conteggio a zero puo' tornare 416: il content-range c'e' lo stesso.
+    const conta = async (q) => {
+      try {
+        const r = await fetch(`${url}/rest/v1/${q}`, {headers:{...h, Prefer:"count=exact", Range:"0-0"}});
+        const n = parseInt((r.headers.get("content-range") || "").split("/")[1]);
+        return isNaN(n) ? null : n;
+      } catch { return null; }
+    };
+    // undefined = lettura fallita; null = nessuna riga (mai successo)
+    const una = async (q) => {
+      try { const r = await fetch(`${url}/rest/v1/${q}`, {headers:h}); if (!r.ok) return undefined; const j = await r.json(); return Array.isArray(j) ? (j[0] || null) : undefined; }
+      catch { return undefined; }
+    };
+    const ultimoDi = async (tabella, col, filtro = "") => {
+      const riga = await una(`${tabella}?select=${col}${filtro}&${col}=not.is.null&order=${col}.desc.nullslast&limit=1`);
+      return riga === undefined ? undefined : (riga ? riga[col] : null);
+    };
+    const PH_FILTRO = "or=(stato.eq.classificata,and(phantom_inviato_il.not.is.null,phantom_esito_il.is.null,stato.in.(nuovo,sito_updated)))";
+    const qc = queueCountsRef.current;
+    const [cClassif, uClassif, cPhantom, uPhantom, cHs, uHs, uScraper, cFb, uFb, cEmail, uEmail] = await Promise.all([
+      conta("companies?stato=in.(nuovo,sito_updated)&settore=is.null&sito_web=neq.&select=id&limit=1"),
+      ultimoDi("companies", "classificato_il"),
+      conta(`companies?${PH_FILTRO}&select=id&limit=1`),
+      ultimoDi("companies", "phantom_esito_il"),
+      conta("companies?stato=in.(linkedin_upd,settore_aggiornato,linkedin_ko)&select=id&limit=1"),
+      ultimoDi("companies", "hs_allineato_il"),
+      ultimoDi("contacts", "creato_il", "&tipo=eq.persona"),
+      conta("companies?facebook_coda_il=not.is.null&facebook_proposta=is.null&select=id&limit=1"),
+      ultimoDi("companies", "facebook_visto_il"),
+      conta("contacts?stato=eq.enrichment_richiesto&select=id&limit=1"),
+      ultimoDi("contacts", "aggiornato_il", "&stato=in.(email_trovata,email_non_trovata)"),
+    ]);
+    // SECONDO PASSO, SOLO PER LE FASI CON CODA > 0 (a coda vuota nessuna richiesta in piu'): UNA riga, l'elemento in coda da piu' tempo, col suo
+    // timbro d'ingresso letto dall'archivio. 18/12: MINGIOX (5396, linkedin_ko, aggiornato_il 14/12) aspettava HubSpot da 4 giorni e «da quando la
+    // pagina l'ha vista» diceva 1 min. Timbri d'ingresso: HubSpot e Classificazione `aggiornato_il` (si riscrive quando lo stato cambia: per la
+    // Classificazione `creato_il` sarebbe sbagliato, una `sito_updated` tornata dalla correzione e' vecchia di mesi ma e' in coda da ieri), Scraper
+    // `scraper_coda_il`, Facebook `facebook_coda_il`, ricerca email `contacts.aggiornato_il`.
+    const maggiore = (c) => typeof c === "number" && c > 0;
+    const piuVecchioDi = async (tabella, col, filtro, nome) => {
+      const riga = await una(`${tabella}?select=id,${nome ? nome + "," : ""}${col}&${col}=not.is.null&${filtro}&order=${col}.asc&limit=1`);
+      return riga === undefined ? undefined : (riga ? {nome: nome ? riga[nome] : (riga.id ? "#" + riga.id : null), dal: riga[col]} : null);
+    };
+    const [vecchio, vClassif, vHs, vScraper, vFb, vEmail] = await Promise.all([
+      maggiore(cPhantom) ? una(`companies?select=id,nome,phantom_inviato_il,phantom_esito_il&phantom_inviato_il=not.is.null&${PH_FILTRO}&order=phantom_inviato_il.asc&limit=1`) : Promise.resolve(null),
+      maggiore(cClassif) ? piuVecchioDi("companies", "aggiornato_il", "stato=in.(nuovo,sito_updated)&settore=is.null&sito_web=neq.", "nome") : Promise.resolve(null),
+      maggiore(cHs) ? piuVecchioDi("companies", "aggiornato_il", "stato=in.(linkedin_upd,settore_aggiornato,linkedin_ko)", "nome") : Promise.resolve(null),
+      maggiore(qc && qc.codaScraper) ? piuVecchioDi("companies", "scraper_coda_il", "scraper_coda_il=not.is.null", "nome") : Promise.resolve(null),
+      maggiore(cFb) ? piuVecchioDi("companies", "facebook_coda_il", "facebook_coda_il=not.is.null&facebook_proposta=is.null", "nome") : Promise.resolve(null),
+      maggiore(cEmail) ? piuVecchioDi("contacts", "aggiornato_il", "stato=eq.enrichment_richiesto", "nome_completo") : Promise.resolve(null),
+    ]);
+    const vecchi = {classificazione:vClassif, hubspot:vHs, scraper:vScraper, facebook:vFb, email:vEmail};
+    const adesso = Date.now();
+    // «inviata e senza esito»: l'esito deve essere DOPO l'invio (come `risolta` in fetchCounters). Una riga gia' risolta non e' una prova.
+    let piuVecchio = vecchio === undefined ? undefined : null;
+    if (vecchio) {
+      const risolta = vecchio.phantom_esito_il && Date.parse(vecchio.phantom_esito_il) >= Date.parse(vecchio.phantom_inviato_il);
+      if (!risolta) piuVecchio = {nome: vecchio.nome, dal: vecchio.phantom_inviato_il};
+    }
+    const fasiOra = fasiRef.current || [];
+    const occupataDaAltro = fasiOra.some(f => FASI_DELLA_PIPELINE.includes(f.id) && f.id !== "classifica" && f.stato === "in_corso")
+      || (!!syncDaCodeDalRef.current && adesso - syncDaCodeDalRef.current < FINESTRA_SYNC_DA_CODE) || !!lavoroAManoRef.current;
+    // una lettura e' riuscita solo se lo sono TUTTE le sue: altrimenti la coda e' `null` e la fase dice «non so»
+    // «lettura fallita» della riga d'ingresso non e' un guasto della fase: lascia solo il tempo d'attesa sconosciuto (vedi `piuVecchioInCoda`)
+    const letture = {
+      classificazione: {coda: uClassif === undefined ? null : cClassif, ultima: uClassif},
+      phantom:         {coda: (uPhantom === undefined || piuVecchio === undefined) ? null : cPhantom, ultima: uPhantom},
+      hubspot:         {coda: uHs === undefined ? null : cHs, ultima: uHs},
+      scraper:         {coda: (qc && qc.loaded && typeof qc.codaScraper === "number" && uScraper !== undefined) ? qc.codaScraper : null, ultima: uScraper},
+      facebook:        {coda: uFb === undefined ? null : cFb, ultima: uFb},
+      email:           {coda: uEmail === undefined ? null : cEmail, ultima: uEmail},
+    };
+    const righe = FASI_PLANCIA.map(def => {
+      const l = letture[def.chiave];
+      const coda = l.ultima === undefined ? null : l.coda;
+      // riga d'ingresso non letta (undefined) = non si sa da quando: «in coda», mai silenzio
+      const inCoda = vecchi[def.chiave];
+      const v = statoFase({fase:def.chiave, coda, ultimaAttivita: l.ultima || null, adesso, alComando,
+        piuVecchioInCorso: def.chiave === "phantom" ? piuVecchio : null, piuVecchioInCoda: inCoda || null,
+        inPausa: pausaTuttoRef.current || classifPausaRef.current, occupataDaAltro});
+      return {chiave:def.chiave, nome:def.nome, coda, ultima: l.ultima || null, misura:def.misura, ...v};
+    });
+    setPlancia({letta:true, righe, vistoIl:adesso});
+  };
+  giroPlanciaRef.current = leggiPlancia;
+  useEffect(() => { queueCountsRef.current = queueCounts; }, [queueCounts]);
+
   // ── IL LUCCHETTO: il giro ogni 60 secondi ───────────────────────────────
   // Parte subito dopo il login e poi ogni minuto. Dipende dal solo fatto di
   // essere entrati (`!!authSession`), non dall'oggetto sessione, che si
@@ -4826,6 +5096,8 @@ function App() {
         else if (prima === false && d.alComando === true)
           pushLog("ok", "▶ Questa pagina è ora al comando: gli automatismi sono accesi");
         setComando({alComando:d.alComando, motivo:d.motivo, altra:d.altra||null, visto:true, vistoIl:Date.now()});
+        // La plancia (v7.5) si legge sullo stesso giro, senza aspettarla: ha il suo errore e non deve rallentare il lucchetto.
+        giroPlanciaRef.current?.(d.alComando).catch(() => {});
       } finally { inCorso = false; }
     };
     giroLucchettoRef.current = giro;
@@ -8909,7 +9181,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.4</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.5</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -9110,6 +9382,7 @@ function App() {
                 {a.lavora&&<span style={{width:7,height:7,borderRadius:"50%",background:"#60a5fa",boxShadow:"0 0 6px #60a5fa",flexShrink:0}}/>}
                 <span style={{whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{a.testo}</span>
               </div>
+              <ChipsPlancia plancia={plancia}/>
             </div>
             <div style={{minWidth:0}}>
               <div style={etichetta}>Tocca a te</div>
@@ -10312,6 +10585,7 @@ function App() {
             )}
                 </div>
             )}
+            <TabellaPlancia plancia={plancia}/>
             {(!runAttivo || dropzoneMode)?(
               <div style={{width:"100%",flexShrink:0,maxWidth:900,margin:"0 auto",padding:"40px 20px"}}>
                 <div style={{display:"grid",gridTemplateColumns:"1fr 1px 1fr",gap:0,alignItems:"stretch"}}>
