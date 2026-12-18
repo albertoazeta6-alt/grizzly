@@ -551,7 +551,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "7.5";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "7.6";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1338,6 +1338,157 @@ const gruppoAzienda = (stato) =>
   (GRUPPI_STATO_AZIENDA.find(g => g.stati.includes(stato)) || GRUPPI_STATO_AZIENDA.find(g => g.id === "aspetta_te")).id;
 // ── GLI STATI AZIENDA IN CINQUE GRUPPI: FINE ─────────────────────────────────
 
+// ── I LOTTI: INIZIO ──────────────────────────────────────────────────────────
+// 18/12/2026 (v7.6, pezzo 5b). Alberto, 17/12: «l'Excel caricato = lotto che attraversa le stesse fasi; piu' lotti insieme; niente azzeramento».
+// Un LOTTO e' una riga di `pipeline_runs`, creata a ogni «📥 Carica lista»; ogni azienda caricata porta `companies.lotto_id` (migration v43). E' un'ETICHETTA,
+// non un perimetro di lavoro: le code automatiche (classificazione, Phantom, HubSpot) lavorano gia' su tutto l'archivio (commenti del 6/10 in fetchCounters).
+// Il «Carica lista» NON azzera niente (niente DELETE di pipeline_state, niente stop del classificatore, log e pausa intatti: era quello che faceva «Nuova Run»).
+// Questo blocco e' PURO (nessuna rete, nessuno stato React): lo esegue test_lotti.js.
+//
+// LA REGOLA PIU' IMPORTANTE DEL PEZZO (Alberto, 18/12): «le fasi non si sovrappongono e lavorano in modo atomico: prima importo, poi classifico, ecc.».
+// Quindi (1) si carica SOLO se nessuna fase e' attiva (`puoCaricare`: una fase in corso, o una lettura fallita = si rifiuta; le code piene NON bloccano;
+// nessun «carica comunque»), (2) l'import e' una fase: `in_corso` PRIMA della prima azienda inserita, `completato` o `errore` solo DOPO l'ultimo blocco e
+// il PATCH del lotto (`eseguiCaricamento`), cosi' il classificatore non parte mai su un lotto a meta'.
+const nomeLotto = (nomeFile) => {
+  const n = String(nomeFile || "").trim().replace(/\.(xlsx|xls|csv)$/i, "").trim();
+  return n || "Inserimento manuale";
+};
+// La scelta del selettore «Lotto» → pezzo di query per `companies`. "tutti" = niente filtro; "prima" = le aziende di prima dei lotti; un numero = quel lotto.
+const filtroLotto = (scelta) => {
+  if (scelta === null || scelta === undefined || scelta === "tutti") return "";
+  if (scelta === "prima") return "&lotto_id=is.null";
+  return /^\d+$/.test(String(scelta)) ? `&lotto_id=eq.${scelta}` : "";
+};
+// Le righe `{stato}` di UN lotto → quante per gruppo, con la regola vera `gruppoAzienda`. null = lettura fallita (mai 0).
+const riepilogoLotto = (righeStato) => {
+  if (!Array.isArray(righeStato)) return null;
+  const gruppi = {};
+  GRUPPI_STATO_AZIENDA.forEach(g => { gruppi[g.id] = 0; });
+  righeStato.forEach(r => { gruppi[gruppoAzienda(r && r.stato)]++; });
+  return {totale: righeStato.length, gruppi};
+};
+const daCaricare = ({nuove}) => typeof nuove === "number" && nuove > 0;
+// La conferma, DOPO il parsing e il controllo doppioni e PRIMA di scrivere. `gia` null = inserimento manuale: i doppioni non si controllano (come prima).
+const testoConfermaCarica = ({nome, nuove, gia, scartate}) => {
+  if (!daCaricare({nuove}))
+    return `Lotto «${nome}»: niente da caricare — nessuna azienda nuova${gia ? ` (${gia} gia' in archivio, restano nel loro lotto)` : ""}${scartate ? `, ${scartate} scartate senza nome` : ""}. Non scrivo niente.`;
+  return `Caricare il lotto «${nome}»?\n\n`
+    + `· ${nuove} aziende nuove\n`
+    + (gia === null || gia === undefined ? "· doppioni NON controllati (inserimento manuale)\n" : `· ${gia} gia' in archivio (restano nel loro lotto)\n`)
+    + `· ${scartate || 0} scartate senza nome\n\n`
+    + `Poi partono da sole la classificazione e la ricerca della pagina LinkedIn con Phantom, che consuma crediti.`;
+};
+// «Nessuna fase attiva» (Alberto, 18/12: «possono esserci aziende ferme nelle varie code ma l'importante e' che le singole fasi non siano attive»). `fasiAttive` = le fasi in corso (nomi) o appena concluse ({fase, assestamentoSec}),
+// lette dal server al clic; `null`/non-elenco = non letto → si rifiuta (tre esiti: «non so» non vuol dire «libero»). Le code piene NON bloccano.
+const puoCaricare = ({fasiAttive}) => {
+  if (!Array.isArray(fasiAttive)) return {ok:false, fase:null, motivo:"Non ho potuto leggere lo stato delle fasi: non so se una sta lavorando, quindi non carico."};
+  // un elemento e' il nome di una fase in corso (stringa) oppure `{fase, assestamentoSec}` = appena conclusa, ancora dentro la pausa di assestamento
+  const inCorso = fasiAttive.filter(x => typeof x === "string");
+  const assesta = fasiAttive.filter(x => x && typeof x === "object");
+  if (inCorso.length) return {ok:false, fase:inCorso[0], motivo:`${inCorso.join(" e ")} ${inCorso.length > 1 ? "stanno lavorando" : "sta lavorando"}: le fasi non si sovrappongono. Aspetta che finisca, poi ricarica. (Le aziende ferme in coda non bloccano il caricamento.)`};
+  if (assesta.length) return {ok:false, fase:assesta[0].fase, assestamento:true, motivo:`${assesta.map(x => testoAssestamento(x.fase, x.assestamentoSec)).join("\n")}.\nRiprova fra poco: il caricamento parte solo a fasi ferme.`};
+  return {ok:true, fase:null, motivo:"nessuna fase attiva"};
+};
+// Le aziende dal file Easybusiness: la STESSA mappatura di prima (spostata qui da avviaRun, invariata), piu' il conto delle scartate senza nome.
+// `parsedRows` = righe lette; `sitiFnd`/`piveFnd` = gia' in archivio (checkDedup). Non conosce la rete.
+const ebCol = (r, nome) => {
+  // Legge una colonna senza farsi fermare da maiuscole, spazi doppi o spazi ai bordi dell'intestazione (EasyBusiness esporta "Social media" con la m
+  // minuscola: cercando "Social Media" i LinkedIn dell'export non entravano mai e il silenzio era il problema).
+  const k = Object.keys(r || {}).find(x => x.toLowerCase().replace(/\s+/g, " ").trim() === nome.toLowerCase().replace(/\s+/g, " ").trim());
+  return k === undefined ? "" : (r[k] ?? "");
+};
+const recordsDaEasybusiness = (parsedRows, sitiFnd, piveFnd) => {
+  const nuove = parsedRows.filter(r => {
+    const s = normSito(r["Sito web"] || "");
+    const p = String(r["Partita IVA"] || "").trim();
+    return !sitiFnd.has(s) && !piveFnd.has(p);
+  });
+  const ebSito  = r => normSito(String(ebCol(r, "Sito web"))) || null;
+  const ebLi    = r => { const v = String(ebCol(r, "Social media")).trim(); return v.toLowerCase().includes("linkedin.com/company/") ? v : null; };
+  const ebAteco = r => {
+    const c = String(ebCol(r, "ATECO code (IT 2007)")).replace(/\D/g, "").trim();
+    if (!c) return null;
+    if (c.length <= 2) return c;
+    if (c.length <= 4) return c.slice(0, 2) + "." + c.slice(2);
+    return c.slice(0, 2) + "." + c.slice(2, 4) + "." + c.slice(4);
+  };
+  const ebProv  = r => String(ebCol(r, "Regione/provincia")).replace(/[()]/g, "").trim() || null;
+  const mappate = nuove.map(r => ({
+    __riga:            r["__row_n"] ?? null,
+    nome:              String(ebCol(r, "Ragione sociale")).trim(),
+    sito_web:          ebSito(r),
+    linkedin_url_eb:   ebLi(r) || null,  // candidato grezzo EB — da verificare con Phantom
+    partita_iva:       String(ebCol(r, "Partita IVA")).trim() || null,
+    citta:             String(ebCol(r, "Città")).trim() || null,
+    cap:               String(ebCol(r, "CAP")).trim() || null,
+    regione:           String(ebCol(r, "Regione")).trim() || null,
+    provincia:         ebProv(r),
+    ateco:             ebAteco(r),
+    // Normalizzato qui, all'ingresso: una fascia testuale che arrivi fino al database poi fa fallire HubSpot in silenzio.
+    fatturato:         normalizzaFatturato(ebCol(r, "Fatturato lordo")),
+    numero_dipendenti: String(ebCol(r, "Numero dipendenti per fascia")).trim() || null,
+    stato:             ebSito(r) ? "nuovo" : "sito_mancante",
+    fonte:             "Automazione Bancadati",
+  }));
+  // Lo scarto non sparisce in silenzio: il numero dichiarato deve essere il numero scritto (le righe perse del caricamento del 5/10/2026).
+  const scartate = mappate.filter(r => !r.nome);
+  const records = mappate.filter(r => r.nome).map(({__riga, ...resto}) => resto);
+  return {nuove: nuove.length, records, scartate: scartate.length, righeScartate: scartate.map(r => r.__riga).filter(Boolean)};
+};
+// L'inserimento manuale: stessa mappatura di prima (spostata qui da avviaRun).
+const recordsManuali = (manualRows) => {
+  const normSitoM = v => {
+    if (!v) return null;
+    let s = v.trim();
+    const md = s.match(/\[.*?\]\((https?:\/\/[^)]+)\)/);   // formato markdown: [testo](url)
+    if (md) s = md[1];
+    else if (/^https?:[^/]/i.test(s)) s = s.replace(/^(https?:)/i, "$1//");   // https:foo.com → https://foo.com
+    if (!/^https?:\/\//i.test(s)) s = "https://" + s;
+    try { return new URL(s).hostname.replace(/^www\./, ""); } catch (e) { return s; }
+  };
+  const liM = v => { const t = (v || "").trim(); return t.toLowerCase().includes("linkedin.com/company/") ? t : null; };
+  return manualRows.filter(r => r.ragioneSociale.trim()).map(r => ({
+    nome: r.ragioneSociale.trim(),
+    sito_web: normSitoM(r.sitoWeb),
+    linkedin_url_eb: liM(r.linkedin),
+    stato: normSitoM(r.sitoWeb) ? "nuovo" : "sito_mancante",
+    fonte: "Inserimento manuale",
+  }));
+};
+// La scrittura, in QUEST'ORDINE (e la fase import fa da cornice, cosi' nessun'altra fase parte a meta'):
+//   0. fase.inCorso — «import in_corso» PRIMA di toccare l'archivio;
+//   1. creaLotto (POST pipeline_runs, con l'id di ritorno). Senza id NON si importa niente: un'azienda senza lotto sarebbe un pezzo perso;
+//   2. le aziende a blocchi, ognuna con lotto_id (e fase.avanza a ogni blocco: tiene fresco il timbro di pipeline_state, che senza run vale 2 ore);
+//   3. chiudiLotto (PATCH: nuove, duplicate, siti_mancanti, errori, note, stato, completato_il);
+//   4. fase.fine — «import completato/errore» solo ORA, dopo l'ultimo blocco e il PATCH.
+// L'I/O arriva da fuori (`scrivi`, `fase`), cosi' il collaudo lo esegue con una rete finta.
+const eseguiCaricamento = async ({nome, fonte, fileNome, avviatoDa, records, gia, scartate, onConflict, scrivi, fase, adesso = () => new Date().toISOString()}) => {
+  const totale = records.length + (gia || 0) + scartate;
+  await fase.inCorso(`Lotto «${nome}»: preparo ${records.length} aziende...`);
+  let lotto = null;
+  try { lotto = await scrivi.creaLotto({nome, fonte, file_nome: fileNome || null, avviato_da: avviatoDa || null, stato:"in_corso", totale}); } catch (e) { lotto = null; }
+  if (!lotto || lotto.id === null || lotto.id === undefined) {
+    await fase.fine("errore", `Lotto «${nome}» non creato: non importo niente`);
+    return {esito:"senza_lotto", lottoId:null, scritte:0, daScrivere:records.length};
+  }
+  const CHUNK = 100; let ok = true, scritte = 0;
+  for (let i = 0; i < records.length && ok; i += CHUNK) {
+    const blocco = records.slice(i, i + CHUNK).map(r => ({...r, lotto_id: lotto.id}));
+    ok = await scrivi.inserisci(blocco, onConflict);
+    if (ok) { scritte += blocco.length; await fase.avanza(`Lotto «${nome}»: ${scritte}/${records.length} scritte`); }
+  }
+  const note = [scartate ? `${scartate} righe scartate senza ragione sociale` : null, ok ? null : `Interrotto: ${scritte} scritte su ${records.length}`].filter(Boolean).join(" · ") || null;
+  const patchOk = await scrivi.chiudiLotto(lotto.id, {
+    nuove: scritte, duplicate: gia === null || gia === undefined ? null : gia,
+    siti_mancanti: records.slice(0, scritte).filter(r => r.stato === "sito_mancante").length,
+    errori: ok ? 0 : records.length - scritte, note,
+    stato: ok ? "completato" : "errore", completato_il: adesso(),
+  });
+  await fase.fine(ok ? "completato" : "errore", ok ? `Lotto «${nome}»: ${scritte} scritte` : `Interrotto: ${scritte}/${records.length} scritte`);
+  return {esito: ok ? "ok" : "interrotto", lottoId: lotto.id, scritte, daScrivere: records.length, patchOk: !!patchOk};
+};
+// ── I LOTTI: FINE ────────────────────────────────────────────────────────────
+
 // ── CERCA PERSONE: INIZIO ────────────────────────────────────────────────────
 // 17/12/2026 (v7.3, pezzo 3). Decisione 7 di Alberto: UN pulsante «🔎 Cerca persone» che smista per regola — pronta per lo Scraper o pronta per
 // Facebook — e dice quali ha saltato e perche'. Le DUE REGOLE sono quelle vere (`prontaPerLoScraper`, `prontaPerFacebook`): qui non si riscrive
@@ -1515,6 +1666,62 @@ const pipelineOccupata = (fasi, syncDaCodeDal, ora, lavoroAMano = false) =>
   (fasi || []).some(f => FASI_DELLA_PIPELINE.includes(f.id) && f.stato === "in_corso")
   || (!!syncDaCodeDal && ora - syncDaCodeDal < FINESTRA_SYNC_DA_CODE)
   || !!lavoroAMano;
+
+// ── L'ASSESTAMENTO: INIZIO ───────────────────────────────────────────────────
+// 18/12/2026 (v7.6). Alberto: «è importante che ci sia un breve timeout quando una fase si conclude, è capitato che una fase si concluda poi riparta ma viene già
+// lanciata la successiva». Una fase appena chiusa (completato o errore) conta come ATTIVA per `ASSESTAMENTO_FASE_MS` dopo la chiusura: in quella finestra non parte nessun'altra
+// fase (classificatore, Phantom, sync HubSpot automatici) e nemmeno «Carica lista». Si misura dal timbro del SERVER (`pipeline_state.aggiornato_il` della riga chiusa), non
+// dall'orologio della pagina: cosi' vale anche per un'altra pagina al comando e dopo un ricaricamento. Se la fase riparte nella finestra torna `in_corso` (e' la stessa riga:
+// il timbro nuovo la rende attiva) e la finestra ricomincia alla sua prossima chiusura.
+//
+// PERCHE' 90 SECONDI (misurato nel codice il 18/12, NON su un caso vero: `pipeline_state` tiene solo l'ultima riga per fase e oggi e' vuota, quindi non c'e' uno storico delle
+// ripartenze). Dopo una chiusura il lavoro puo' ripartire solo da un ciclo di polling: `fetchCounters` ogni 10 s (auto-avvio di classificatore, Phantom, sync HubSpot) e il poll
+// della classificazione ogni 15 s (che e' anche chi scrive «completato»); piu' la rilettura di `pipeline_state` dentro `fetchCounters` (stesso ciclo da 10 s). Caso peggiore
+// = 10 s + 15 s = 25 s; 90 s sono 3,6 volte tanto, abbastanza per un ciclo saltato o rallentato, abbastanza corti da non farsi notare fra una fase e l'altra.
+// Tre esiti: righe non lette (`null`) o timbro illeggibile = si considera ATTIVA («non so» non vuol dire «libera»).
+const ASSESTAMENTO_FASE_MS = 90 * 1000;
+const FINESTRA_IN_CORSO_SERVER_MS = 2 * 60 * 60 * 1000;   // come FINESTRA_SENZA_RUNSTART in fetchCounters: un in_corso piu' vecchio e' un residuo, non un lavoro
+// `righe` = le righe di pipeline_state `{fase, stato, aggiornato_il}`, oppure null (= non lette). Ritorna null (non so) o l'elenco delle fasi attive:
+// `{fase, perche:"in_corso"|"assestamento", residuoSec, timbro}` (vuoto = nessuna fase attiva).
+const statoFasiServer = ({righe, adesso, assestamentoMs = ASSESTAMENTO_FASE_MS}) => {
+  if (!Array.isArray(righe)) return null;
+  const attive = [];
+  righe.forEach(x => {
+    if (!x || !FASI_DELLA_PIPELINE.includes(x.fase)) return;
+    const t = Date.parse(x.aggiornato_il);
+    if (x.stato === "in_corso" || x.stato === "attesa_utente") {
+      if (isNaN(t) || adesso - t < FINESTRA_IN_CORSO_SERVER_MS) attive.push({fase:x.fase, perche:"in_corso", residuoSec:null, timbro:x.aggiornato_il || null});
+    } else if (x.stato === "completato" || x.stato === "errore") {
+      if (isNaN(t)) attive.push({fase:x.fase, perche:"assestamento", residuoSec:null, timbro:null});   // timbro illeggibile: non so quando e' finita
+      else if (adesso - t < assestamentoMs) attive.push({fase:x.fase, perche:"assestamento", residuoSec:Math.max(1, Math.ceil((assestamentoMs - (adesso - t)) / 1000)), timbro:x.aggiornato_il});
+    }
+  });
+  return attive;
+};
+const testoAssestamento = (nomeFase, residuoSec) =>
+  `⏳ ${nomeFase} si è appena conclusa: attendo ancora ${residuoSec === null || residuoSec === undefined ? "qualche" : residuoSec} s per essere sicuro che non riparta`;
+// IL SYNC HUBSPOT DOPO PHANTOM (Alberto, 18/12: «Sì, aspetta»: deve rispettare la regola delle fasi). Il cancello resta quello dei TIMBRI (dal 5/10: ogni azienda del lotto ha
+// `phantom_esito_il >= phantom_inviato_il`) e NON torna allo stato della fase `company` (il lotto restava appeso per sempre). Questa funzione decide solo le DUE condizioni
+// in piu', a lotto GIA' tutto risolto (un'azienda non risolta non e' affare suo: resta il ramo di prima, «Phantom non ha finito» / abbandono):
+//   a) assestamento di Phantom: `adesso - max(phantom_esito_il del lotto) >= ASSESTAMENTO_FASE_MS` (timbro del server, gia' nella risposta che si legge);
+//   b) nessun'altra fase attiva, con la regola condivisa (`statoFasiServer` + le fasi locali), ESCLUDENDO `company`: Phantom puo' restare `in_corso` finche' Make non scrive
+//      `completato`, e se contasse bloccherebbe per sempre. `fasiServer` null (non letto/scaduto) = occupata. Ritorna {ok, motivo, attesaMs, tipo}.
+const puoSincronizzareDopoPhantom = ({aziende, adesso, fasiServer, fasiLocali = [], assestamentoMs = ASSESTAMENTO_FASE_MS}) => {
+  const nome = x => ETICHETTE_FASI[x] || x;
+  if (!Array.isArray(fasiServer)) return {ok:false, tipo:"non_letto", attesaMs:null, motivo:"⏳ aggiornamento HubSpot dopo Phantom in attesa: non ho potuto leggere lo stato delle fasi"};
+  const attive = fasiServer.filter(x => x.fase !== "company");
+  const inCorso = attive.filter(x => x.perche === "in_corso").map(x => nome(x.fase)).concat(fasiLocali);
+  if (inCorso.length) return {ok:false, tipo:"fase", attesaMs:null, motivo:`⏳ aggiornamento HubSpot dopo Phantom in attesa: ${[...new Set(inCorso)].join(" e ")} ${inCorso.length > 1 ? "sono attive" : "e' attiva"}`};
+  const appena = attive.filter(x => x.perche === "assestamento");
+  if (appena.length) return {ok:false, tipo:"fase", attesaMs:null, motivo:`⏳ aggiornamento HubSpot dopo Phantom in attesa: ${appena.map(x => nome(x.fase)).join(" e ")} si è appena conclusa`};
+  const t = (aziende || []).map(a => Date.parse(a.phantom_esito_il)).filter(n => !isNaN(n));
+  if (!(aziende || []).length) return {ok:true, tipo:null, attesaMs:0, motivo:"nessuna azienda nel lotto"};
+  if (!t.length) return {ok:false, tipo:"assestamento", attesaMs:null, motivo:"⏳ Phantom ha finito: non leggo l'ora dell'ultima risposta, attendo prima dell'aggiornamento HubSpot"};
+  const resta = assestamentoMs - (adesso - Math.max(...t));
+  if (resta > 0) return {ok:false, tipo:"assestamento", attesaMs:resta, motivo:`⏳ Phantom ha finito: attendo ${Math.ceil(resta / 1000)} s prima dell'aggiornamento HubSpot`};
+  return {ok:true, tipo:null, attesaMs:0, motivo:"Phantom finito da piu' di 90 s e nessun'altra fase attiva"};
+};
+// ── L'ASSESTAMENTO: FINE ─────────────────────────────────────────────────────
 
 // LA RIGA «ADESSO» — 3/12/2026. Alberto: «dobbiamo capire come chiarire a
 // colpo d'occhio all'utente cosa sta accadendo». Quel pomeriggio il
@@ -2464,23 +2671,27 @@ function App() {
     return () => { document.removeEventListener("mousedown", fuori); document.removeEventListener("keydown", esc); };
   }, [sistemaAperto]);
   useEffect(() => { setSistemaAperto(false); }, [tab]);
-  const [importTutteRun, setImportTutteRun] = useState(() => {
-    try { return localStorage.getItem("grizzly_filtro_tutte_run") === "1"; } catch { return false; }
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem("grizzly_filtro_tutte_run", importTutteRun ? "1" : "0");
-      localStorage.removeItem("grizzly_filtro_in_coda"); // filtro tolto il 3/12
-    } catch {}
-  }, [importTutteRun]);
+  // 18/12/2026 (v7.6): la scelta «run corrente / tutte le run» NON esiste piu' in questa pagina (le run sono sparite con «Nuova Run»): l'elenco di Aziende
+  // e' sempre l'archivio, e si restringe solo col selettore «Lotto» (`lottoFiltro`). `importTutteRun` resta sempre true perche' molti punti lo leggono come
+  // «ho in memoria l'archivio, non una run»; NON si legge piu' ne' si scrive `grizzly_filtro_tutte_run` in localStorage: index.html, sullo stesso indirizzo di
+  // origine, lo usa ancora e questa pagina non deve cambiargli la preferenza.
+  const [importTutteRun, setImportTutteRun] = useState(true);
+  useEffect(() => { try { localStorage.removeItem("grizzly_filtro_in_coda"); } catch {} }, []);   // filtro tolto il 3/12
+  // I LOTTI (v7.6). `lottoFiltro`: "tutti" | "prima" (lotto_id nullo) | l'id del lotto come testo. Il ref lo legge `openImportDati` (chiamata anche da timer ed effetti
+  // con closure vecchie).
+  const [lottoFiltro, setLottoFiltro] = useState("tutti");
+  const lottoFiltroRef = React.useRef("tutti");
+  const [lotti, setLotti] = useState({letti:false, rows:[], errore:null, prima:null});
+  const [lottiNonDisponibili, setLottiNonDisponibili] = useState(false);   // true = la colonna lotto_id non c'e' (migration v43 non applicata)
+  const [caricaAperto, setCaricaAperto] = useState(false);
+  const [avvisoCarica, setAvvisoCarica] = useState(null);   // il motivo per cui «Carica lista» non parte (nomina la fase attiva)
+  const [lottiRegia, setLottiRegia] = useState({letti:false, caricando:false, righe:[], errore:null, manca:false});
   // openImportDati viene chiamata anche da timer e da effetti con closure
   // vecchie: deve leggere l'ambito da un ref, non dallo state.
   // Parte dal valore salvato, non da false: al primo caricamento openImportDati
   // legge il ref, e trovarlo disallineato dal selettore significherebbe
   // mostrare la sola run corrente con "Tutte" evidenziato.
-  const importTutteRunRef = React.useRef((() => {
-    try { return localStorage.getItem("grizzly_filtro_tutte_run") === "1"; } catch { return false; }
-  })());
+  const importTutteRunRef = React.useRef(true);
   useEffect(() => { importTutteRunRef.current = importTutteRun; }, [importTutteRun]);
   const [importSettoreFilter, setImportSettoreFilter] = useState(""); // "" = tutti, "__vuoto__" = senza settore
   const [importConfFilter, setImportConfFilter]       = useState(""); // "" = tutte, "__vuoto__" = senza confidenza
@@ -2825,6 +3036,9 @@ function App() {
   const pendingPhantomHubspotRef = React.useRef([]); // IDs aziende Code-path in attesa di sync HubSpot dopo Phantom
   const syncDaCodeDalRef = React.useRef(0); // quando e' partito il sync HubSpot da Code: vedi pipelineOccupata
   const lavoroAManoRef = React.useRef(false); // ✍ Icebreaker in corso: occupa la pipeline
+  const pipelineServerRef = React.useRef({righe:null, lettoIl:0});   // ultime righe di pipeline_state lette dal polling (v7.6: assestamento)
+  const assestamentoDettoRef = React.useRef(new Set());
+  const attesaSyncDettaRef = React.useRef("");   // l'ultimo motivo scritto nel log per il sync post-Phantom in attesa
   // I lavori lunghi che non hanno una scheda (3/12/2026): chiave → frase.
   // Si apre all'avvio, si aggiorna dall'avanzamento, si chiude a fine lavoro
   // su TUTTE le uscite (fatto, errore, agente muto, tempo scaduto).
@@ -3530,6 +3744,24 @@ function App() {
       // Precede il classificatore, non Phantom: le aziende che classifica
       // finiscono in `classificata` e Phantom le prende tutte insieme dopo.
       let pipelineInCorso = pipelineOccupata(fasiRef.current, syncDaCodeDalRef.current, Date.now(), lavoroAManoRef.current);
+      // 18/12/2026 (v7.6): PAUSA DI ASSESTAMENTO e stato del SERVER. Il verdetto delle fasi non e' solo locale: una fase chiusa da meno di ASSESTAMENTO_FASE_MS (timbro
+      // di pipeline_state) conta ancora come attiva, e una fase che per il server e' in corso lo e' anche se questa pagina non lo sa. Le righe sono quelle che il polling
+      // legge GIA' a ogni giro piu' sotto (nessuna lettura in piu'); l'ultima lettura buona vale 5 minuti, poi «non so» = occupata. Vale per classificatore, Phantom e
+      // sync HubSpot automatici: tutti decidono su `pipelineInCorso`. (Il sync «post-Phantom» piu' sotto NON la guarda: e' la coda dello stesso lotto Phantom.)
+      {
+        const c = pipelineServerRef.current;
+        const righeServer = (c.righe && Date.now() - c.lettoIl < 5 * 60 * 1000) ? c.righe : null;
+        const fasiServer = statoFasiServer({righe: righeServer, adesso: Date.now()});
+        if (!pipelineInCorso && (fasiServer === null || fasiServer.length > 0)) {
+          pipelineInCorso = true;
+          (fasiServer || []).filter(x => x.perche === "assestamento").forEach(x => {
+            const k = x.fase + "|" + x.timbro;
+            if (assestamentoDettoRef.current.has(k)) return;   // una volta per chiusura, non a ogni giro
+            assestamentoDettoRef.current.add(k);
+            pushLog("info", testoAssestamento(ETICHETTE_FASI[x.fase] || x.fase, x.residuoSec));
+          });
+        }
+      }
       setPipelineCorso(pipelineInCorso);
 
       // ── Auto-trigger di fetchCounters ────────────────────────────────────────
@@ -3684,6 +3916,25 @@ function App() {
               autoPhantomFiredAtRef.current = Date.now();  // rinvia anche la scadenza
               return;
             }
+            // 18/12/2026 (v7.6, Alberto: «Sì, aspetta»): il lotto e' tutto risolto, ma il sync HubSpot e' un'ALTRA fase e rispetta la regola delle fasi: (a) pausa di
+            // assestamento dall'ultima risposta di Phantom (timbro del server, gia' nella risposta di questa lettura), (b) nessun'altra fase attiva — esclusa `company`,
+            // che puo' restare in_corso finche' Make non scrive completato e bloccherebbe per sempre. Se no, gli id tornano in pending (si riprova al giro dopo) e
+            // `autoPhantomFiringRef` resta alzato: ne' Phantom ne' il sync delle linkedin_upd ripartono nel frattempo. Il ramo dell'abbandono (qui sopra) non cambia.
+            {
+              const c = pipelineServerRef.current;
+              const righeServer = (c.righe && Date.now() - c.lettoIl < 5 * 60 * 1000) ? c.righe : null;
+              const locali = (fasiRef.current || []).filter(f => FASI_DELLA_PIPELINE.includes(f.id) && f.id !== "company" && f.stato === "in_corso").map(f => ETICHETTE_FASI[f.id] || f.id)
+                .concat(lavoroAManoRef.current ? ["lavoro a mano sull'agente"] : [])
+                .concat(syncDaCodeDalRef.current && Date.now() - syncDaCodeDalRef.current < FINESTRA_SYNC_DA_CODE ? ["sync HubSpot"] : []);
+              const v = puoSincronizzareDopoPhantom({aziende, adesso: Date.now(), fasiServer: statoFasiServer({righe: righeServer, adesso: Date.now()}), fasiLocali: locali});
+              if (!v.ok) {
+                pendingPhantomHubspotRef.current = idsAll;   // si riprova al giro dopo
+                autoPhantomFiringRef.current = true;         // il lotto non e' chiuso: niente Phantom ne' sync linkedin_upd nel frattempo
+                const chiave = idsAll.join(",") + "|" + v.tipo;   // UNA volta per lotto e per motivo, non a ogni giro
+                if (attesaSyncDettaRef.current !== chiave) { attesaSyncDettaRef.current = chiave; pushLog("info", v.motivo); }
+                return;
+              }
+            }
             // Lotto chiuso: l'orologio dell'abbandono si ferma, altrimenti
             // resterebbe acceso e farebbe scadere il lotto successivo.
             phantomLottoDaRef.current    = 0;
@@ -3830,6 +4081,7 @@ function App() {
       });
       if (rPipeline.ok) {
         const pipelineRows = await rPipeline.json();
+        if (Array.isArray(pipelineRows)) pipelineServerRef.current = {righe: pipelineRows, lettoIl: Date.now()};   // v7.6: per l'assestamento, a giro dopo
         const primaLettura = !pipelineGiaLettoRef.current;
         pipelineGiaLettoRef.current = true;
         if (pipelineRows && pipelineRows.length > 0) {
@@ -4589,6 +4841,9 @@ function App() {
     const prima = tabPrecedenteRef.current;
     tabPrecedenteRef.current = tab;
     if (nelGruppo(tab) && !nelGruppo(prima)) { openImportDati(runStart); fetchCounters(); } // fetchCounters triggera subito sync linkedin_upd se presenti
+    // 18/12/2026 (v7.6): l'elenco dei lotti si legge all'ingresso in Aziende (selettore) e in Regia (tabella con i conteggi per gruppo), MAI su timer.
+    if (tab === "aziende" && prima !== "aziende") leggiLotti();
+    if (tab === "regia" && prima !== "regia") leggiLottiRegia();
     else if (tab === "aziende" && prima === "persone") openImportDati(runStart);          // come il vecchio bottone «Ricerca Aziende» dentro Leads
     if (tab === "database") { openDbAziende(); openImportContatti(); }
     // 17/12/2026 (v7.2, secondo giro): entrando in Persone si legge UNA volta il lavoro aperto di tutte le run (ambito «aperto»: ~137 righe,
@@ -5470,291 +5725,236 @@ function App() {
     }
   };
 
-  // ── AVVIA RUN ─────────────────────────────────────────────────────────────
-  const avviaRun = async (mode="file") => {
-    setLoad("avvia",true);
-    const id = `RUN-${new Date().toISOString().slice(0,10).replace(/-/g,"")}-${String(Math.floor(Math.random()*900)+100)}`;
-    const runStartLocal = new Date().toISOString();
-    continuaDopoUrlRef.current = false; // nuova run: HubSpot potrà ripartire
-    setDropzoneMode(false); setRunId(id); setRunStart(runStartLocal); setRunAttivo(true);
-    setLog([]); setFasi(FASI_INIT); setExecs([]); lemlistHadContactsRef.current = false; lemlistAutoFiredRef.current = false;
-    // Reset ref auto-trigger per nuova run
-    classificaAutoRef.current = false;
-    autoNuovoFiringRef.current = false;
-    autoPhantomFiringRef.current = false;
-    hubspotLinkedinUpdFiringRef.current = false;
-    hubspotLinkedinUpdBloccoRef.current = false;
-
-    pendingAutoClassificaRef.current = false;
-    pendingAutoHubspotRef.current = false;
-    rilancioCompanyIdsRef.current = [];
-    pendingPhantomHubspotRef.current = [];
-    phantomLottoDaRef.current = 0;
-    phantomLottoPersoRef.current = false;
-    phantomAbbandonateRef.current = new Set();   // run nuova: si riparte da zero
-    salvaAbbandonate();
-    // Pulisci tutti i flag localStorage di run precedenti (evita strascichi se Supabase è stato resettato)
-    Object.keys(localStorage).filter(k => k.startsWith('grizzly_company_fired_') || k.startsWith('grizzly_hubspot_fired_')).forEach(k => localStorage.removeItem(k));
-    setUrls(DEFAULT_URLS.map(u=>({...u,stato:"pending"})));
-    setErrori(DEFAULT_ERRORI.map(e=>({...e,stato:"aperto"})));
-    pushLog("info",`Run ${id} avviato`);
-    if(mode==="file" && csvFile) pushLog("info",`File: ${csvFile.name}`);
-
-    // ── MODALITÀ MANUALE ────────────────────────────────────────────────────
-    if(mode==="manual") {
-      const normSitoM = v => {
-        if(!v)return null;
-        let s=v.trim();
-        // Formato markdown: [testo](url)
-        const md=s.match(/\[.*?\]\((https?:\/\/[^)]+)\)/);
-        if(md)s=md[1];
-        // https:foo.com → https://foo.com
-        else if(/^https?:[^/]/i.test(s))s=s.replace(/^(https?:)/i,"$1//");
-        if(!/^https?:\/\//i.test(s))s="https://"+s;
-        try{return new URL(s).hostname.replace(/^www\./,"");}catch(e){return s;}
-      };
-      const liM = v => { const t=(v||"").trim(); return t.toLowerCase().includes("linkedin.com/company/")?t:null; };
-      const validRows = manualRows.filter(r=>r.ragioneSociale.trim());
-      const records = validRows.map(r=>({
-        nome: r.ragioneSociale.trim(),
-        sito_web: normSitoM(r.sitoWeb),
-        linkedin_url_eb: liM(r.linkedin),
-        stato: normSitoM(r.sitoWeb) ? "nuovo" : "sito_mancante",
-        fonte: "Inserimento manuale",
-      }));
-      setFaseS("import","in_corso",{dettaglio:`Inserimento ${records.length} aziende...`});
-      sbWritePipelineState("import","in_corso",`Inserimento ${records.length} aziende...`);
-      const CHUNK=100; let ok=true;
-      for(let i=0;i<records.length&&ok;i+=CHUNK) ok=await sbInsert("companies",records.slice(i,i+CHUNK));
-      if(ok) {
-        pushLog("ok",`✓ ${records.length} ${records.length===1?"azienda inserita":"aziende inserite"} in Supabase`);
-        setFaseS("import","completato",{dettaglio:`${records.length} nuove · 0 duplicate`});
-        sbWritePipelineState("import","completato",`${records.length} nuove · 0 duplicate`);
-        openImportDati(runStartLocal);
-        setManualRows([{ragioneSociale:"",sitoWeb:"",linkedin:""}]);
-      } else {
-        pushLog("error","✕ Errore scrittura Supabase");
-        setFaseS("import","errore",{dettaglio:"Errore Supabase"});
-      }
-      setLoad("avvia",false);
-      // 17/12/2026 (v7.1): prima «setTab("run")» + setRunView('run_attuale') = Pipeline con sotto la lista «Ricerca Aziende».
-      // Ora la lista e' la scheda Aziende: si va li', dove si vede cosa e' stato importato. Lo stato delle fasi si legge nella barra.
-      setTab("aziende");
-      return;
-    }
-
-    // Pulizia già eseguita dal tasto "Nuova Run" — non richiamare qui per evitare doppia cancellazione dati
-    if(csvFile) {
-      try {
-        setFaseS("import","in_corso",{dettaglio:"Elaborazione file..."});
-        sbWritePipelineState("import","in_corso","Elaborazione file...");
-        pushLog("info","⚙ Mapping colonne EasyBusiness...");
-        const {blob, rowCount, righeTotali, righeVuote, mappedCols,
-               colonneIgnorate, targetMancanti, rows: parsedRows} = await processEasybusinessFile(csvFile);
-        pushLog("ok",`✓ ${rowCount} aziende — ${mappedCols} colonne mappate`);
-        if(righeVuote>0) pushLog("warn",`⚠ ${righeVuote} righe del file erano vuote e non vengono considerate (${righeTotali} lette in tutto)`);
-        if(colonneIgnorate.length) pushLog("warn",`⚠ Colonne del file che NON vengono importate: ${colonneIgnorate.join(", ")}`);
-        if(targetMancanti.length)  pushLog("warn",`⚠ Campi attesi e non trovati nel file: ${targetMancanti.join(", ")}`);
-
-        // Dedup check su Supabase
-        let sitiFnd = new Set(), piveFnd = new Set();
-        if(sbReady && parsedRows) {
-          setFaseS("import","in_corso",{dettaglio:"Controllo duplicati su DB..."});
-          pushLog("info","⬡ Controllo duplicati in Supabase...");
-          const siti = parsedRows.map(r=>r["Sito web"]||r["sito_web"]||"");
-          const pive = parsedRows.map(r=>r["Partita IVA"]||r["partita_iva"]||"");
-          const dedup = await checkDedup(siti, pive);
-          if(dedup.errore){
-            // Senza un controllo duplicati attendibile non si importa: il
-            // risultato sarebbe indistinguibile da "nessun duplicato".
-            const msg = `Controllo duplicati fallito (${dedup.errore}). Import annullato.`;
-            pushLog("error", `✕ ${msg}`);
-            setFaseS("import","errore",{dettaglio:msg});
-            sbWritePipelineState("import","errore",msg);
-            throw new Error(msg);
-          }
-          sitiFnd = dedup.sitiFnd; piveFnd = dedup.piveFnd;
-          const dupCount = parsedRows.filter(r=>{
-            const s = normSito(r["Sito web"]||r["sito_web"]||"");
-            const p = String(r["Partita IVA"]||r["partita_iva"]||"").trim();
-            return sitiFnd.has(s) || piveFnd.has(p);
-          }).length;
-          const newCount = rowCount - dupCount;
-          setDedupResult({nuove: newCount, duplicate: dupCount, totale: rowCount});
-          if(dupCount>0) pushLog("ok",`⬡ Dedup: ${newCount} nuove · ${dupCount} già in DB (invio solo le nuove)`);
-          else           pushLog("ok",`⬡ Dedup: tutte le ${rowCount} aziende sono nuove`);
-          // Quanto ha davvero guardato il controllo duplicati. Prima si fermava
-          // alle prime 1.000 righe per blocco senza dirlo: un dedup parziale e
-          // un dedup completo producevano lo stesso messaggio.
-          pushLog("info",`⬡ Dedup: esaminate ${dedup.righeEsaminate} righe del database in ${dedup.pagine} pagine`);
-        }
-
-        // ── Importa direttamente su Supabase ────────────────────────────────
-        if(sbReady && parsedRows) {
-          // Riusa il risultato del controllo qui sopra invece di rifarlo:
-          // due interrogazioni identiche sugli stessi dati possono dare esiti
-          // diversi (una passa, l'altra fallisce), e il conteggio mostrato
-          // all'utente non corrisponderebbe piu' a cio' che viene scritto.
-          const sf = sitiFnd, pf = piveFnd;
-          const nuove = parsedRows.filter(r=>{
-            const s = normSito(r["Sito web"]||"");
-            const p = String(r["Partita IVA"]||"").trim();
-            return !sf.has(s) && !pf.has(p);
-          });
-
-          if(nuove.length > 0) {
-            setFaseS("import","in_corso",{dettaglio:`Scrittura ${nuove.length} aziende su Supabase...`});
-            pushLog("info",`⬡ Inserimento ${nuove.length} aziende in Supabase...`);
-
-            // Legge una colonna senza farsi fermare da maiuscole, spazi doppi o
-            // spazi ai bordi dell'intestazione. EasyBusiness esporta "Social media"
-            // con la m minuscola: cercando "Social Media" il valore risultava
-            // sempre vuoto e i LinkedIn dell'export non entravano mai, lasciando
-            // a Phantom un lavoro che era gia' stato fatto. Un confronto rigido
-            // sul nome di colonna fallisce in silenzio, e il silenzio e' il
-            // problema: nessun errore, solo un campo che resta null.
-            const ebCol = (r, nome) => {
-              const k = Object.keys(r||{}).find(
-                x => x.toLowerCase().replace(/\s+/g," ").trim()
-                   === nome.toLowerCase().replace(/\s+/g," ").trim()
-              );
-              return k === undefined ? "" : (r[k] ?? "");
-            };
-
-            const ebSito  = r => normSito(String(ebCol(r,"Sito web")))    || null;
-            const ebLi    = r => { const v=String(ebCol(r,"Social media")).trim(); return v.toLowerCase().includes("linkedin.com/company/")?v:null; };
-            const ebAteco = r => {
-              const c = String(ebCol(r,"ATECO code (IT 2007)")).replace(/\D/g,"").trim();
-              if(!c) return null;
-              if(c.length <= 2) return c;
-              if(c.length <= 4) return c.slice(0,2)+"."+c.slice(2);
-              return c.slice(0,2)+"."+c.slice(2,4)+"."+c.slice(4);
-            };
-            const ebProv  = r => String(ebCol(r,"Regione/provincia")).replace(/[()]/g,"").trim() || null;
-
-            const mappate = nuove.map(r=>({
-              __riga:            r["__row_n"] ?? null,
-              nome:              String(ebCol(r,"Ragione sociale")).trim(),
-              sito_web:          ebSito(r),
-              linkedin_url_eb:   ebLi(r) || null,  // candidato grezzo EB — da verificare con Phantom
-              partita_iva:       String(ebCol(r,"Partita IVA")).trim() || null,
-              citta:             String(ebCol(r,"Città")).trim() || null,
-              cap:               String(ebCol(r,"CAP")).trim() || null,
-              regione:           String(ebCol(r,"Regione")).trim() || null,
-              provincia:         ebProv(r),
-              ateco:             ebAteco(r),
-              // Normalizzato qui, all'ingresso: una fascia testuale che arrivi
-              // fino al database poi fa fallire HubSpot in silenzio.
-              fatturato:         normalizzaFatturato(ebCol(r,"Fatturato lordo")),
-              numero_dipendenti: String(ebCol(r,"Numero dipendenti per fascia")).trim() || null,
-              stato:             ebSito(r) ? "nuovo" : "sito_mancante",
-              fonte:             "Automazione Bancadati",
-            }));
-
-            // Questo scarto prima stava attaccato alla map come `.filter(r=>r.nome)`
-            // e non lasciava traccia: una riga che perdeva la ragione sociale nella
-            // mappatura spariva qui, mentre il messaggio di esito continuava a dire
-            // "nuove.length importate". Il numero dichiarato non era il numero
-            // scritto, ed e' esattamente il difetto che ha reso invisibili le righe
-            // perse nel caricamento del 5/10/2026.
-            const scartateSenzaNome = mappate.filter(r=>!r.nome);
-            const records = mappate.filter(r=>r.nome).map(({__riga, ...resto})=>resto);
-            if(scartateSenzaNome.length){
-              const righe = scartateSenzaNome.map(r=>r.__riga).filter(Boolean).join(", ");
-              pushLog("error",`✕ ${scartateSenzaNome.length} righe scartate: ragione sociale vuota dopo la mappatura${righe?` (righe ${righe})`:""}`);
-            }
-
-            // Inserisce in chunk da 100. Il conteggio e' per blocco e non per
-            // intenzione: se un blocco fallisce il ciclo si ferma, e senza questo
-            // contatore non si saprebbe quante righe erano gia' entrate.
-            const CHUNK = 100; let ok = true, scritte = 0;
-            for(let i=0; i<records.length && ok; i+=CHUNK) {
-              const blocco = records.slice(i, i+CHUNK);
-              ok = await sbInsert("companies", blocco, {onConflict:"nome,partita_iva"});
-              if(ok) scritte += blocco.length;
-            }
-            // RENDICONTO. Il totale deve tornare: letto = vuote + duplicate +
-            // scartate + inviate. Se non torna, lo dice invece di tacere.
-            const quadra = rowCount === (rowCount-nuove.length) + scartateSenzaNome.length + records.length;
-            pushLog(quadra?"info":"error",
-              `▣ Rendiconto import — lette ${rowCount} · gia' in DB ${rowCount-nuove.length} · `+
-              `scartate ${scartateSenzaNome.length} · inviate ${records.length} · scritte ${scritte}`+
-              (quadra?"":"  ⚠ I CONTI NON TORNANO"));
-            if(ok) {
-              // "scritte" sono le righe accettate dalla chiamata, non per forza le
-              // righe create: onConflict su (nome, partita_iva) assorbe in silenzio
-              // chi collide con una riga gia' presente. Detto, invece che sottinteso.
-              pushLog("ok",`✓ ${scritte} aziende inviate a Supabase senza errori`);
-              if(scritte !== nuove.length)
-                pushLog("warn",`⚠ Ne erano state contate ${nuove.length} come nuove: la differenza e' negli scarti qui sopra`);
-              setFaseS("import","completato",{dettaglio:`${scritte} scritte · ${rowCount-nuove.length} duplicate · ${scartateSenzaNome.length} scartate`});
-              sbWritePipelineState("import","completato",`${scritte} scritte · ${rowCount-nuove.length} duplicate · ${scartateSenzaNome.length} scartate`);
-              openImportDati(runStartLocal); // la lista si carica; la scheda Aziende la mostra
-              // Il Phantom parte dopo la classificazione (via useEffect su classificaFase=completato)
-            } else {
-              pushLog("error",`✕ Errore scrittura Supabase dopo ${scritte} righe su ${records.length} — le restanti NON sono state inviate`);
-              setFaseS("import","errore",{dettaglio:`Interrotto: ${scritte}/${records.length} scritte`});
-              sbWritePipelineState("import","errore",`Interrotto: ${scritte}/${records.length} scritte`);
-            }
-          } else {
-            pushLog("warn","⬡ Tutte le aziende sono già in DB — nessuna importazione");
-            setFaseS("import","completato",{dettaglio:"Nessuna azienda nuova"});
-            sbWritePipelineState("import","completato","Nessuna azienda nuova");
-          }
-        } else {
-          // Qui c'era un ripiego che inviava il CSV a uno scenario Make di
-          // import. Quello scenario non esiste piu': la chiamata falliva dentro
-          // un try/catch vuoto e la fase risultava "completato" pur non avendo
-          // importato niente. Senza Supabase la pipeline non puo' partire, ed e'
-          // meglio dirlo.
-          pushLog("error","✕ Supabase non configurato — impossibile importare");
-          showToast("✕ Configura Supabase nelle Impostazioni",C.red);
-          setFaseS("import","errore",{dettaglio:"Supabase non configurato"});
-          setLoad("avvia",false); return;
-        }
-      } catch(err) {
-        pushLog("error",`✕ Errore file: ${err.message}`);
-        showToast(`✕ ${err.message}`,C.red);
-        setLoad("avvia",false); return;
-      }
-    }
-    setLoad("avvia",false);
-    setTab("aziende"); // v7.1: vedi sopra, la lista importata e' la scheda Aziende
+  // ── CARICA LISTA (v7.6, 18/12/2026, pezzo 5b) ─────────────────────────────
+  // Sostituisce «Avvia Run» e «Nuova Run». Prima ogni lista passava da «Nuova Run»: fermava il classificatore, cancellava pipeline_state e il log, e la vista
+  // «run corrente» ripartiva vuota. Ora si carica un LOTTO (blocco `// ── I LOTTI`) senza azzerare niente: niente DELETE di pipeline_state, niente stop del
+  // classificatore, log e pausa intatti. Il parsing, il controllo doppioni e la mappatura sono quelli di sempre (spostati nel blocco, invariati).
+  // LE FASI NON SI SOVRAPPONGONO (Alberto, 18/12): si carica solo a catena ferma e vuota, letta dal server al clic E riletta dopo la conferma; l'import e'
+  // una fase (`pipeline_state` import in_corso prima della prima azienda, completato dopo il PATCH del lotto); finche' dura, le code di questa pagina aspettano
+  // (`lavoroAManoRef`, che `pipelineOccupata` legge) e le altre pagine non lanciano niente perche' si carica solo dalla pagina al comando (il lucchetto).
+  const faseOccupataOra = (ignoraLavoroAMano = false) => {
+    const f = (fasiRef.current || []).find(x => FASI_DELLA_PIPELINE.includes(x.id) && x.stato === "in_corso");
+    if (f) return ETICHETTE_FASI[f.id] || f.id;
+    if (syncDaCodeDalRef.current && Date.now() - syncDaCodeDalRef.current < FINESTRA_SYNC_DA_CODE) return "sync HubSpot";
+    if (!ignoraLavoroAMano && lavoroAManoRef.current) return "lavoro a mano sull'agente";
+    return false;
   };
-
-  // «NUOVA RUN» — il corpo del pulsante di Regia, spostato qui INVARIATO (17/12/2026, v7.3) perche' lo chiamano due pulsanti: «Nuova Run» in Regia e
-  // «📥 Carica lista» in Aziende. Fa quello che ha sempre fatto: se c'e' una run attiva chiede conferma, poi AZZERA lo stato (fasi, log, run, `pipeline_state`)
-  // e mostra il caricamento file/inserimento manuale. Solo `messaggio` cambia da chi chiama: la conferma deve dire la verita' su cosa succede.
-  const nuovaRun = async (messaggio) => {
-    if(runAttivo&&runId&&!await customConfirm(messaggio)) return;
-    // Blocca subito tutti gli auto-start per evitare race condition durante l'init
-    runInitializingRef.current = true;
-    autoNuovoFiringRef.current = true;
-    autoPhantomFiringRef.current = true;
-    setPausaClassificatore(false); // nuova run = ripartenza esplicita, la pausa decade
-    setTab("regia"); // v7.1: resta in Regia, dove sta la dropzone
-    ignoredRunIdRef.current = runId;
-    setDropzoneMode(true);
-    setLog([]); setExecs([]);
-    setUrls(DEFAULT_URLS.map(u=>({...u,stato:"pending"})));
-    setErrori(DEFAULT_ERRORI.map(e=>({...e,stato:"aperto"})));
-    setCsvFile(null); setRunId(null); setRunStart(null);
-    setFasi(FASI_INIT.map(f=>f.id==="import"?{...f,stato:"in_corso",dettaglio:"Azzeramento in corso..."}:{...f}));
-    setRunAttivo(true);
-    localStorage.removeItem("grizzly_run");
-    const {url: sbUrl, key: sbKey} = getSbCreds();
-    if (sbUrl && sbKey) {
-      try { await fetch(`${sbUrl}/rest/v1/pipeline_state?fase=neq.null`, {method:"DELETE", headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`}}); } catch(e){}
-      // Segnala stop al classificatore in corso (se presente)
-      try { await fetch(`${sbUrl}/rest/v1/settings?on_conflict=chiave`, {method:"POST", headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`,"Content-Type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"}, body:JSON.stringify({chiave:"stop_classificatore",valore:"true",aggiornato_il:new Date().toISOString()})}); } catch(e){}
+  // Le FASI ATTIVE, lette dal server al clic (e' una DECISIONE: non si usa la memoria). Regola di Alberto, 18/12: «possono esserci aziende ferme nelle code ma l'importante
+  // e' che le singole fasi non siano attive»; classificazione che lavora = non parte nessun'altra fase. Quindi NON si guardano le code (MINGIOX, ferma da 4 giorni in coda
+  // HubSpot, non blocca niente): si guarda `pipeline_state` (fase in_corso, con la stessa finestra di 2 ore di `fetchCounters` per un in_corso rimasto appeso) piu' cio' che
+  // `pipelineOccupata` conosce solo in locale (sync HubSpot da Code, lavoro a mano sull'agente, fasi locali in corso). null = lettura fallita → si rifiuta (tre esiti).
+  const leggiFasiAttive = async ({ignoraLavoroAMano = false} = {}) => {
+    const {url, key} = getSbCreds(); if (!url || !key) return null;
+    let righe = null;
+    try {
+      const r = await fetch(`${url}/rest/v1/pipeline_state?select=fase,stato,aggiornato_il`, {headers:{apikey:key, Authorization:`Bearer ${sbBearer()}`}});
+      righe = r.ok ? await r.json() : null;
+    } catch { righe = null; }
+    if (!Array.isArray(righe)) return null;
+    // la stessa regola degli auto-avvii (`statoFasiServer`): in corso, piu' la pausa di assestamento dopo la chiusura (timbro del server)
+    const dalServer = statoFasiServer({righe, adesso: Date.now()});
+    const attive = [];
+    (dalServer || []).forEach(x => {
+      const nome = ETICHETTE_FASI[x.fase] || x.fase;
+      if (x.perche === "in_corso") { if (!attive.includes(nome)) attive.push(nome); }
+      else attive.push({fase: nome, assestamentoSec: x.residuoSec});
+    });
+    const locale = faseOccupataOra(ignoraLavoroAMano);
+    if (locale && !attive.includes(locale)) attive.push(locale);
+    return attive;
+  };
+  // La colonna `lotto_id` esiste? true / false (400: manca la migration v43) / null (non ho potuto controllare). Senza, il caricamento non parte.
+  const sondaLotti = async () => {
+    const {url, key} = getSbCreds(); if (!url || !key) return null;
+    try {
+      const r = await fetch(`${url}/rest/v1/companies?select=lotto_id&limit=1`, {headers:{apikey:key, Authorization:`Bearer ${sbBearer()}`}});
+      if (r.ok) return true;
+      return r.status === 400 ? false : null;
+    } catch { return null; }
+  };
+  const MSG_MANCA_V43 = "lotti non disponibili: manca la migrazione v43";
+  // L'elenco dei lotti: si legge all'ingresso in Aziende e dopo un caricamento, MAI su timer. Con il conteggio di «Prima dei lotti» (lotto_id nullo) in coda:
+  // se quello da' 400 la colonna non c'e' ancora. Tre esiti: `errore` valorizzato = «—», mai «nessun lotto».
+  const leggiLotti = async () => {
+    const {url, key} = getSbCreds(); if (!url || !key) return;
+    const h = {apikey:key, Authorization:`Bearer ${sbBearer()}`};
+    let righe = null;
+    try {
+      const r = await fetch(`${url}/rest/v1/pipeline_runs?select=id,nome,creato_il,totale,nuove,duplicate,stato&order=creato_il.desc`, {headers:h});
+      righe = r.ok ? await r.json() : null;
+    } catch { righe = null; }
+    let prima = null, manca = false;
+    try {
+      const r = await fetch(`${url}/rest/v1/companies?select=id&lotto_id=is.null&limit=1`, {headers:{...h, Prefer:"count=exact", Range:"0-0"}});
+      if (r.status === 400) manca = true;
+      else { const n = parseInt((r.headers.get("content-range") || "").split("/")[1]); prima = isNaN(n) ? null : n; }
+    } catch {}
+    setLottiNonDisponibili(manca);
+    setLotti({letti:true, rows:Array.isArray(righe) ? righe : [], errore: Array.isArray(righe) ? null : "lettura fallita", prima});
+  };
+  // Regia: per ogni lotto (gli ultimi 10) UNA lettura `companies?select=stato&lotto_id=eq.X`, raggruppata con la regola vera. Solo all'ingresso e con ⟳.
+  const leggiLottiRegia = async () => {
+    const {url, key} = getSbCreds(); if (!url || !key) return;
+    setLottiRegia(p => ({...p, caricando:true}));
+    await leggiLotti();
+    const h = {apikey:key, Authorization:`Bearer ${sbBearer()}`};
+    let elenco = null;
+    try { const r = await fetch(`${url}/rest/v1/pipeline_runs?select=id,nome,creato_il,totale,nuove,duplicate,stato&order=creato_il.desc&limit=10`, {headers:h}); elenco = r.ok ? await r.json() : null; } catch {}
+    if (!Array.isArray(elenco)) { setLottiRegia({letti:true, caricando:false, righe:[], errore:"lettura dei lotti fallita", manca:false}); return; }
+    let manca = false;
+    const righe = [];
+    for (const l of elenco) {
+      // A pagine, ma UNA pagina che fallisce rende null («—»), mai un conteggio parziale (sbTutte, in errore, restituirebbe quel che ha letto).
+      let stati = [];
+      for (let off = 0; stati !== null; off += 1000) {
+        let r; try { r = await fetch(`${url}/rest/v1/companies?select=stato&lotto_id=eq.${l.id}&order=id.asc&limit=1000&offset=${off}`, {headers:h}); } catch { r = null; }
+        if (!r || !r.ok) { if (r && r.status === 400) manca = true; stati = null; break; }
+        const b = await r.json(); stati = stati.concat(b);
+        if (b.length < 1000) break;
+      }
+      righe.push({...l, riepilogo: riepilogoLotto(stati)});
     }
-    pushLog("ok","✓ Run azzerata");
-    // Sblocca guard auto-start dopo 10s (abbondanti per il pulizia Make)
-    setTimeout(() => {
-      runInitializingRef.current = false;
-      autoNuovoFiringRef.current = false;
-      autoPhantomFiringRef.current = false;
-    }, 10000);
+    setLottiRegia({letti:true, caricando:false, righe, errore:null, manca});
+  };
+  const apriLotto = async (scelta) => {   // Regia → Aziende filtrata su un lotto (o «prima»/«tutti»)
+    lottoFiltroRef.current = String(scelta); setLottoFiltro(String(scelta));
+    setImportStatoFilter(new Set()); setImportSelected(new Set());
+    setTab("aziende");
+    await openImportDati(null);
+  };
+  const preparaDaFile = async (file) => {
+    pushLog("info", `File: ${file.name}`);
+    pushLog("info", "⚙ Mapping colonne EasyBusiness...");
+    const {rowCount, righeTotali, righeVuote, mappedCols, colonneIgnorate, targetMancanti, rows: parsedRows} = await processEasybusinessFile(file);
+    pushLog("ok", `✓ ${rowCount} aziende — ${mappedCols} colonne mappate`);
+    if (righeVuote > 0) pushLog("warn", `⚠ ${righeVuote} righe del file erano vuote e non vengono considerate (${righeTotali} lette in tutto)`);
+    if (colonneIgnorate.length) pushLog("warn", `⚠ Colonne del file che NON vengono importate: ${colonneIgnorate.join(", ")}`);
+    if (targetMancanti.length)  pushLog("warn", `⚠ Campi attesi e non trovati nel file: ${targetMancanti.join(", ")}`);
+    if (!sbReady || !parsedRows) throw new Error("Supabase non configurato — impossibile importare");
+    pushLog("info", "⬡ Controllo duplicati in Supabase...");
+    const dedup = await checkDedup(parsedRows.map(r => r["Sito web"] || r["sito_web"] || ""), parsedRows.map(r => r["Partita IVA"] || r["partita_iva"] || ""));
+    // Senza un controllo duplicati attendibile non si importa: il risultato sarebbe indistinguibile da "nessun duplicato".
+    if (dedup.errore) throw new Error(`Controllo duplicati fallito (${dedup.errore}). Import annullato.`);
+    const dupCount = parsedRows.filter(r => {
+      const s = normSito(r["Sito web"] || r["sito_web"] || "");
+      const p = String(r["Partita IVA"] || r["partita_iva"] || "").trim();
+      return dedup.sitiFnd.has(s) || dedup.piveFnd.has(p);
+    }).length;
+    setDedupResult({nuove: rowCount - dupCount, duplicate: dupCount, totale: rowCount});
+    if (dupCount > 0) pushLog("ok", `⬡ Dedup: ${rowCount - dupCount} nuove · ${dupCount} già in DB (invio solo le nuove)`);
+    else              pushLog("ok", `⬡ Dedup: tutte le ${rowCount} aziende sono nuove`);
+    pushLog("info", `⬡ Dedup: esaminate ${dedup.righeEsaminate} righe del database in ${dedup.pagine} pagine`);
+    // Riusa il risultato del controllo qui sopra invece di rifarlo: due interrogazioni identiche possono dare esiti diversi.
+    const r = recordsDaEasybusiness(parsedRows, dedup.sitiFnd, dedup.piveFnd);
+    if (r.scartate) pushLog("error", `✕ ${r.scartate} righe scartate: ragione sociale vuota dopo la mappatura${r.righeScartate.length ? ` (righe ${r.righeScartate.join(", ")})` : ""}`);
+    return {records: r.records, gia: rowCount - r.nuove, scartate: r.scartate, rowCount, nuoveContate: r.nuove, onConflict: "nome,partita_iva", fonte: "easybusiness", fileNome: file.name};
+  };
+  const rifiutaCarica = async (m) => {
+    pushLog("warn", `⛔ Carica lista: ${m}`);
+    setAvvisoCarica(m);   // un avviso con un solo «Ho capito», non una domanda: nessun «carica comunque» (non e' una customConfirm: sarebbe Si'/No)
+  };
+  // Le tre condizioni per partire; null = si puo', altrimenti il motivo. Si carica solo dalla pagina al comando: un'altra pagina potrebbe lanciare la classificazione
+  // su un lotto a meta' (il suo giro legge le fasi con un ritardo di un giro). Tre esiti: `null` (lucchetto non letto) vale come «non al comando».
+  const controllaPartenza = async (opz) => {
+    if (alComandoRef.current !== true)
+      return "questa pagina non e' al comando (un'altra pagina lancia i lavori automatici). Prendi il comando da questa pagina, oppure carica da quella al comando.";
+    const sonda = await sondaLotti();
+    if (sonda === false) return `${MSG_MANCA_V43}. Non importo niente (un'azienda senza lotto sarebbe un pezzo perso).`;
+    if (sonda === null) return "non ho potuto controllare la colonna dei lotti: non importo niente.";
+    const c = puoCaricare({fasiAttive: await leggiFasiAttive(opz)});
+    return c.ok ? null : c.motivo;
+  };
+  // «📥 Carica lista»: il rifiuto avviene PRIMA di aprire il caricamento (e si ricontrolla dopo la conferma, in `caricaLista`). Nessun «carica comunque».
+  const apriCarica = async () => {
+    if (loading.avvia) return;
+    setLoad("avvia", true);
+    try { const m = await controllaPartenza(); if (m) await rifiutaCarica(m); else setCaricaAperto(true); }
+    finally { setLoad("avvia", false); }
+  };
+  const caricaLista = async (mode) => {
+    if (loading.avvia) return;
+    setLoad("avvia", true);
+    let eraAMano = lavoroAManoRef.current, tenutoIlPasso = false, faseAperta = false;
+    const rifiuta = rifiutaCarica;
+    try {
+      // 1° controllo: PRIMA di aprire il lavoro (lucchetto, colonna dei lotti, nessuna fase attiva).
+      const m1 = await controllaPartenza();
+      if (m1) return rifiuta(m1);
+
+      let prep;
+      if (mode === "manual") {
+        const records = recordsManuali(manualRows);
+        // L'inserimento manuale non ha mai controllato i doppioni ne' usato onConflict: com'era (gia = null lo dice nella conferma).
+        prep = {records, gia: null, scartate: 0, rowCount: records.length, nuoveContate: records.length, onConflict: null, fonte: "manuale", fileNome: null};
+      } else {
+        if (!csvFile) { showToast("⚠ Scegli prima un file"); return; }
+        try { prep = await preparaDaFile(csvFile); }
+        catch (err) { pushLog("error", `✕ Errore file: ${err.message}`); showToast(`✕ ${err.message}`, C.red); return; }
+      }
+      const nome = nomeLotto(mode === "manual" ? null : csvFile.name);
+      if (!daCaricare({nuove: prep.records.length})) {
+        const t = testoConfermaCarica({nome, nuove: prep.records.length, gia: prep.gia, scartate: prep.scartate});
+        pushLog("warn", `⬡ ${t}`); showToast(`⬡ ${t}`); return;
+      }
+      if (!await customConfirm(testoConfermaCarica({nome, nuove: prep.records.length, gia: prep.gia, scartate: prep.scartate}))) {
+        pushLog("info", "Carica lista annullato: non ho scritto niente."); return;
+      }
+      // 2° controllo: DOPO la conferma, subito prima di scrivere. Da qui le code di questa pagina aspettano (lavoroAManoRef): il lavoro occupa la pipeline.
+      lavoroAManoRef.current = true; tenutoIlPasso = true;
+      const m2 = await controllaPartenza({ignoraLavoroAMano: !eraAMano});
+      if (m2) return rifiuta(m2);
+
+      const {url, key} = getSbCreds();
+      const H = {apikey:key, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json"};
+      const scrivi = {
+        creaLotto: async (body) => {
+          const r = await fetch(`${url}/rest/v1/pipeline_runs`, {method:"POST", headers:{...H, Prefer:"return=representation"}, body:JSON.stringify(body)});
+          if (!r.ok) { console.error("pipeline_runs POST", r.status, await r.text().catch(()=>"")); return null; }
+          const j = await r.json(); return Array.isArray(j) ? j[0] : j;
+        },
+        inserisci: (blocco, onConflict) => sbInsert("companies", blocco, {onConflict}),
+        chiudiLotto: (id, body) => sbUpdate("pipeline_runs", {id}, body),
+      };
+      const adesso = () => new Date().toISOString();
+      const fase = {
+        inCorso: async (d) => { faseAperta = true; setFaseS("import", "in_corso", {iniziato: adesso(), dettaglio: d}); await sbWritePipelineState("import", "in_corso", d); pushLog("info", `▶ Import: ${d}`); },
+        avanza:  async (d) => { setFaseS("import", "in_corso", {dettaglio: d}); await sbWritePipelineState("import", "in_corso", d); },
+        fine:    async (esito, d) => { faseAperta = false; setFaseS("import", esito, {completato: esito === "completato" ? adesso() : null, dettaglio: d}); await sbWritePipelineState("import", esito, d); },
+      };
+      const res = await eseguiCaricamento({nome, fonte: prep.fonte, fileNome: prep.fileNome, avviatoDa: authSession?.user?.email || null,
+        records: prep.records, gia: prep.gia, scartate: prep.scartate, onConflict: prep.onConflict, scrivi, fase});
+      if (res.esito === "senza_lotto") {
+        pushLog("error", "✕ Il lotto non e' stato creato: non ho importato niente.");
+        return rifiuta("non sono riuscito a creare il lotto (pipeline_runs): non ho importato niente.");
+      }
+      // RENDICONTO: il totale deve tornare — lette = gia' in DB + scartate + inviate.
+      const quadra = prep.rowCount === (prep.gia || 0) + prep.scartate + prep.records.length;
+      pushLog(quadra ? "info" : "error", `▣ Rendiconto import — lette ${prep.rowCount} · gia' in DB ${prep.gia === null ? "non controllato" : prep.gia} · scartate ${prep.scartate} · inviate ${prep.records.length} · scritte ${res.scritte}` + (quadra ? "" : "  ⚠ I CONTI NON TORNANO"));
+      if (res.esito === "ok") {
+        pushLog("ok", `✓ Lotto «${nome}» (#${res.lottoId}): ${res.scritte} aziende inviate a Supabase senza errori`);
+        // «scritte» sono le righe accettate dalla chiamata: onConflict su (nome, partita_iva) assorbe in silenzio chi collide con una riga gia' presente.
+        if (res.scritte !== prep.nuoveContate) pushLog("warn", `⚠ Ne erano state contate ${prep.nuoveContate} come nuove: la differenza e' negli scarti qui sopra`);
+        showToast(`✓ Lotto «${nome}»: ${res.scritte} aziende. Fra circa 90 s (pausa di assestamento) partono classificazione e Phantom.`);
+      } else {
+        pushLog("error", `✕ Errore scrittura Supabase dopo ${res.scritte} righe su ${res.daScrivere} — le restanti NON sono state inviate (lotto #${res.lottoId} in errore)`);
+        showToast(`✕ Interrotto: ${res.scritte}/${res.daScrivere} scritte (lotto in errore)`, C.red);
+      }
+      if (!res.patchOk) pushLog("warn", `⚠ Le aziende sono dentro ma non sono riuscito a chiudere la riga del lotto #${res.lottoId} (conteggi non scritti)`);
+      if (mode === "manual") setManualRows([{ragioneSociale:"",sitoWeb:"",linkedin:""}]); else setCsvFile(null);
+      setCaricaAperto(false);
+      // La lista di Aziende passa a filtrare su QUESTO lotto, e si rilegge l'elenco dei lotti.
+      lottoFiltroRef.current = String(res.lottoId); setLottoFiltro(String(res.lottoId));
+      setImportStatoFilter(new Set()); setImportSelected(new Set());
+      await leggiLotti();
+      await openImportDati(null);
+    } catch (e) {
+      pushLog("error", `✕ Carica lista: ${e.message}`); showToast(`✕ ${e.message}`, C.red);
+      // Un'eccezione a meta' non deve lasciare l'import «in corso»: bloccherebbe la catena (e le altre fasi) per ore.
+      if (faseAperta) { faseAperta = false; setFaseS("import", "errore", {dettaglio: e.message}); await sbWritePipelineState("import", "errore", e.message); }
+    } finally {
+      if (tenutoIlPasso) lavoroAManoRef.current = eraAMano;
+      setLoad("avvia", false);
+    }
   };
 
   const openImportDati = async (sinceTs, silent=false) => {
@@ -5772,8 +5972,9 @@ function App() {
       // classificazione completata, cambio fase — passano sempre runStart:
       // senza questo controllo riportavano la tabella alla sola run corrente
       // ogni pochi secondi, svuotando la selezione mentre la si stava facendo.
-      const ts = importTutteRunRef.current ? null : sinceTs;
-      const filter = ts ? `&creato_il=gte.${encodeURIComponent(ts)}` : "";
+      // 18/12/2026 (v7.6): il perimetro e' il LOTTO scelto, non la run. `sinceTs` (runStart) resta fra i parametri perche' lo passano ancora molti chiamanti, ma
+      // qui non filtra piu' niente: «run corrente» non esiste piu' in questa pagina.
+      const filter = filtroLotto(lottoFiltroRef.current);
       const BATCH = 1000;
       let allRows = [], offset = 0, done = false;
       while (!done) {
@@ -5787,6 +5988,11 @@ function App() {
         const r = await fetch(`${sbUrl}/rest/v1/companies?select=id,nome,sito_web,linkedin_url,pagina_verificata_il,domini_verificati_il,citta,stato,settore,settore_confidenza,semaforo_verifica,fatturato,icebreaker,partita_iva,hs_lifecyclestage,hs_contatti,hubspot_id,sito_letto_il,phantom_esito_il,email_generica,facebook_visto_il,facebook_coda_il${filter}&order=creato_il.desc,id.desc&limit=${BATCH}&offset=${offset}`, {
           headers: {apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, Prefer:"count=none"}
         });
+        // Con un lotto scelto, 400 = la colonna `lotto_id` non c'e' (migration v43 non applicata): niente pagina vuota, si dichiara e si torna a «Tutti».
+        if (!r.ok && filter && r.status === 400) {
+          setLottiNonDisponibili(true); lottoFiltroRef.current = "tutti"; setLottoFiltro("tutti");
+          return await openImportDati(sinceTs, silent);
+        }
         const batch = r.ok ? await r.json() : [];
         allRows = allRows.concat(batch);
         if (batch.length < BATCH) done = true;
@@ -8904,7 +9110,7 @@ function App() {
     // ricreata a ogni render: l'effetto quindi si riesegue di continuo, e la sola
     // guardia localStorage sparisce nei render in cui runId e' momentaneamente
     // vuoto (fra il setRunId(null) di Nuova Run e il nuovo id).
-    // Si azzera all'avvio di una run — vedi avviaRun.
+    // v7.6: in questa pagina non c'e' piu' un avvio di run che lo azzeri (avviaRun e «Nuova Run» sono stati tolti); questo percorso a fasi senza run non parte.
     if (continuaDopoUrlRef.current) { return; }
     continuaDopoUrlRef.current = true;
     setLoad("continua", true);
@@ -9181,7 +9387,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.5</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.6</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -9315,7 +9521,7 @@ function App() {
           coda: {codaScraper: queueCounts.codaScraper, facebookDaDecidere: queueCounts.facebookDaDecidere, prontiMaiInviati: queueCounts.prontiMaiInviati},
           // la lista aziende e' l'archivio intero solo con la vista «Tutte» e a lettura finita; la regola «contatti nostri»
           // (nostriContattiRef) si carica dopo la lista: finche' e' vuota «pronta per Facebook» sarebbe sovrastimata.
-          aziende: {rows: importDati.rows, completa: importTutteRun && importDati.open && !importDati.loading,
+          aziende: {rows: importDati.rows, completa: importTutteRun && lottoFiltro === "tutti" && importDati.open && !importDati.loading,
                     contattiCaricati: nostriContattiLettiRef.current, prontaScraper: ePronta, prontaFacebook: ePerFacebook},
           // 17/12 (v7.2): «da guardare» per la barra = il PASSO «guardare», cosi' il numero della barra e quello della casella in Persone
           // sono lo stesso (prima la barra escludeva solo gli inviati; ora anche i fermi: un ⚠ su uno scartato o su un invio fallito non chiede niente).
@@ -9334,7 +9540,8 @@ function App() {
         // Clic su «Riserva»: Aziende col filtro «Pronte per ...» gia' esistente. Fa quello che fanno i due bottoni del filtro
         // (accende la vista «Tutte» e rilegge) — ma sceglie UNA delle due riserve, perche' il numero che si e' cliccato e' uno.
         const vaiPronte = (quale) => {
-          const eraTutte = importTutteRunRef.current;
+          const eraTutte = importTutteRunRef.current && lottoFiltroRef.current === "tutti";   // v7.6: «tutto l'archivio» = nessun lotto scelto
+          lottoFiltroRef.current = "tutti"; setLottoFiltro("tutti");   // la Riserva e' un numero sull'archivio intero, non su un lotto
           importTutteRunRef.current = true;   // prima di cambiare scheda: l'effetto d'ingresso rilegge gia' l'archivio intero
           setImportTutteRun(true);
           setImportPronteScraper(quale === "scraper");
@@ -9565,6 +9772,142 @@ function App() {
         {/* ══ AZIENDE (v7.1, 17/12/2026): prima era una vista in fondo alla scheda Pipeline; il contenuto e' lo stesso ══ */}
         {tab==="aziende"&&(
           <div className="run-content" style={{padding:"16px 20px",height:"100%",boxSizing:"border-box",position:"relative",display:"flex",flexDirection:"column",animation:"fadeIn .2s ease"}}>
+            {/* IL CARICAMENTO DENTRO AZIENDE (v7.6, 18/12/2026) — la dropzone e l'inserimento manuale che stavano in Regia, spostati qui INVARIATI nei campi e nella mappatura.
+                Non c'e' cambio di scheda. Ogni lista e' un LOTTO: nome = il file senza estensione (o «Inserimento manuale»). La conferma arriva dopo il parsing e il controllo
+                dei doppioni e prima di scrivere. */}
+            {avvisoCarica&&(
+              <div style={{position:"fixed",inset:0,zIndex:70,background:"rgba(2,6,12,0.78)",display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+                <div style={{background:"#0d1117",border:"1px solid rgba(239,68,68,0.5)",borderRadius:8,maxWidth:520,padding:"18px 22px"}}>
+                  <div style={{fontSize:14,fontWeight:700,color:"#fca5a5",marginBottom:10}}>⛔ Non carico</div>
+                  <div style={{fontSize:13,color:C.text,lineHeight:1.5,marginBottom:16,whiteSpace:"pre-wrap"}}>{avvisoCarica}</div>
+                  <button onClick={()=>setAvvisoCarica(null)} style={{...BTN.base,...BTN.grigioOn}}>Ho capito</button>
+                </div>
+              </div>
+            )}
+            {caricaAperto&&(
+              <div style={{position:"fixed",inset:0,zIndex:60,background:"rgba(2,6,12,0.72)",display:"flex",alignItems:"flex-start",justifyContent:"center",overflowY:"auto",padding:"40px 20px"}}
+                onClick={e=>{ if (e.target===e.currentTarget && !loading.avvia) setCaricaAperto(false); }}>
+                <div style={{background:"#0d1117",border:`1px solid ${C.border}`,borderRadius:8,width:"100%",maxWidth:940,padding:"14px 18px"}}>
+                  <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:6}}>
+                    <div style={{fontSize:14,fontWeight:700,color:C.textHi||C.text}}>📥 Carica lista — un nuovo lotto</div>
+                    <button onClick={()=>setCaricaAperto(false)} disabled={!!loading.avvia} style={{...BTN.base,...BTN.grigio,padding:"2px 10px",fontSize:11}}>✕ Chiudi</button>
+                  </div>
+                  <div style={{fontSize:11,color:C.muted,marginBottom:6,lineHeight:1.5}}>Non azzera niente. Dopo il caricamento partono da sole la classificazione e la ricerca della pagina LinkedIn con Phantom (consuma crediti). Prima di scrivere ti chiedo conferma, con quante aziende sono nuove e quante gia' in archivio.</div>
+              <div style={{width:"100%",flexShrink:0,maxWidth:900,margin:"0 auto",padding:"4px 8px 8px"}}>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1px 1fr",gap:0,alignItems:"stretch"}}>
+
+                  {/* ── COLONNA SINISTRA: inserimento manuale ── */}
+                  {(()=>{
+                    const validRows = manualRows.filter(r=>r.ragioneSociale.trim());
+                    const updateRow = (i, field, val) => {
+                      setManualRows(prev => {
+                        const next = prev.map((r,idx)=>idx===i?{...r,[field]:val}:r);
+                        // Se l'utente ha digitato nell'ultima riga, aggiunge una riga vuota
+                        const last = next[next.length-1];
+                        if(last.ragioneSociale||last.sitoWeb||last.linkedin) next.push({ragioneSociale:"",sitoWeb:"",linkedin:""});
+                        return next;
+                      });
+                    };
+                    const removeRow = i => setManualRows(prev => {
+                      const next = prev.filter((_,idx)=>idx!==i);
+                      return next.length===0?[{ragioneSociale:"",sitoWeb:"",linkedin:""}]:next;
+                    });
+                    return (
+                      <div style={{paddingRight:28,display:"flex",flexDirection:"column",height:"100%"}}>
+                        <div style={{fontSize:13,fontWeight:700,color:C.accent,marginBottom:12,letterSpacing:.3}}>✏ Inserimento manuale</div>
+                        <div style={{overflowX:"auto",flex:1}}>
+                          <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
+                            <thead>
+                              <tr style={{background:"rgba(59,130,246,0.07)"}}>
+                                {["Ragione sociale","Sito web","LinkedIn"].map(h=>(
+                                  <th key={h} style={{padding:"6px 8px",textAlign:"left",color:C.muted,fontWeight:600,fontSize:10,borderBottom:`1px solid ${C.border}`,whiteSpace:"nowrap"}}>{h}</th>
+                                ))}
+                                <th style={{width:24,borderBottom:`1px solid ${C.border}`}}/>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {manualRows.map((row,i)=>{
+                                const isLast = i===manualRows.length-1;
+                                const isEmpty = !row.ragioneSociale&&!row.sitoWeb&&!row.linkedin;
+                                return (
+                                  <tr key={i} style={{background:i%2===0?"transparent":"rgba(59,130,246,0.03)"}}>
+                                    {[
+                                      {field:"ragioneSociale",placeholder:"Ragione sociale…"},
+                                      {field:"sitoWeb",placeholder:"mariorossi.it"},
+                                      {field:"linkedin",placeholder:"linkedin.com/company/…"},
+                                    ].map(({field,placeholder})=>(
+                                      <td key={field} style={{padding:"3px 4px"}}>
+                                        <input value={row[field]} onChange={e=>updateRow(i,field,e.target.value)}
+                                          placeholder={isLast&&isEmpty?placeholder:""}
+                                          style={{width:"100%",background:"transparent",border:`1px solid ${isEmpty&&!isLast?"transparent":C.border}`,borderRadius:3,padding:"5px 7px",fontSize:11,color:C.text,outline:"none",minWidth:0,boxSizing:"border-box"}}
+                                          onFocus={e=>e.target.style.borderColor=C.accent}
+                                          onBlur={e=>e.target.style.borderColor=isEmpty&&!isLast?"transparent":C.border}/>
+                                      </td>
+                                    ))}
+                                    <td style={{padding:"3px 4px",textAlign:"center"}}>
+                                      {!isEmpty&&<button onClick={()=>removeRow(i)} style={{background:"transparent",border:"none",color:C.muted,cursor:"pointer",fontSize:12,lineHeight:1,padding:"2px 4px"}}>✕</button>}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <button onClick={()=>caricaLista("manual")} disabled={validRows.length===0||loading.avvia}
+                          style={{width:"100%",marginTop:12,padding:"10px 0",fontSize:13,fontWeight:700,color:"#fff",
+                            background:validRows.length>0&&!loading.avvia?"linear-gradient(135deg,#059669,#10b981)":"#1e2a3a",
+                            border:"none",borderRadius:6,cursor:validRows.length>0&&!loading.avvia?"pointer":"not-allowed"}}>
+                          {loading.avvia?"⟳ Carico...":`📥 Carica lista${validRows.length>0?` (${validRows.length} ${validRows.length===1?"azienda":"aziende"})`:""}` }
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  {/* separatore */}
+                  <div style={{background:C.border,margin:"0 0"}}/>
+
+                  {/* ── COLONNA DESTRA: carica file ── */}
+                  <div style={{paddingLeft:28}}>
+                    <div style={{fontSize:13,fontWeight:700,color:C.accent,marginBottom:16,letterSpacing:.3}}>📂 Carica lista aziende</div>
+                    <div className="dropzone" style={{marginBottom:10}}
+                      onDragOver={e=>{e.preventDefault();e.currentTarget.classList.add('over');}}
+                      onDragLeave={e=>e.currentTarget.classList.remove('over')}
+                      onDrop={e=>{e.preventDefault();e.currentTarget.classList.remove('over');const f=e.dataTransfer.files[0];if(f)setCsvFile(f);}}
+                      onClick={()=>fileRef.current?.click()}>
+                      <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" style={{display:"none"}} onChange={e=>setCsvFile(e.target.files[0])}/>
+                      <div style={{fontSize:24,marginBottom:6}}>📄</div>
+                      <div style={{fontSize:13,fontWeight:600,color:csvFile?C.green:C.text,marginBottom:4}}>
+                        {csvFile?`✓ ${csvFile.name}`:"Trascina il file qui"}
+                      </div>
+                      <div style={{fontSize:11,color:C.muted}}>.xlsx · .xls · .csv — oppure clicca per selezionare</div>
+                    </div>
+                    <button onClick={()=>{
+                      const b64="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";
+                      const a=document.createElement("a");
+                      a.href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,"+b64;
+                      a.download="modello_easybusiness.xlsx";
+                      a.style.display="none";
+                      document.body.appendChild(a);
+                      a.click();
+                      setTimeout(()=>document.body.removeChild(a),100);
+                    }} style={{width:"100%",marginBottom:10,padding:"7px 0",fontSize:11,fontWeight:600,color:C.accent,background:C.accentDim,border:`1px solid rgba(59,130,246,.3)`,borderRadius:5,cursor:"pointer"}}>
+                      ⬇ Scarica modello Excel
+                    </button>
+                    <div style={{display:"flex",gap:8}}>
+                      <button onClick={()=>caricaLista("file")} disabled={!csvFile||loading.avvia}
+                        style={{flex:1,padding:"10px 0",fontSize:13,fontWeight:700,color:"#fff",
+                          background:csvFile&&!loading.avvia?"linear-gradient(135deg,#059669,#10b981)":"#1e2a3a",
+                          border:"none",borderRadius:6,cursor:csvFile&&!loading.avvia?"pointer":"not-allowed"}}>
+                        {loading.avvia?"⟳ Carico...":"📥 Carica lista"}
+                      </button>
+                      {csvFile&&<button onClick={()=>setCsvFile(null)} style={{padding:"10px 14px",fontSize:12,color:C.muted,background:"transparent",border:`1px solid ${C.border}`,borderRadius:6,cursor:"pointer"}}>✕</button>}
+                    </div>
+                  </div>
+                </div>
+              </div>
+                </div>
+              </div>
+            )}
             <div style={{display:"flex",flexDirection:"column",gap:8,flex:1,minHeight:0}}>
 
                   {/* ── AZIENDE IMPORTATE ── */}
@@ -9594,10 +9937,12 @@ function App() {
                               comparso solo con una selezione. Ora: «📥 Carica lista» e «🔎 Cerca persone» in vista, tutto il lavoro di servizio nel menu «⚙ Sistema»,
                               «🗑 Elimina» rosso e staccato. Ogni voce del menu mantiene il suo colore, il suo onClick, la sua conferma: cambia dove sta, non cosa fa.
                               Il suo stato «disabilitato» e' quello di prima: le voci che prima comparivano solo con una selezione ora ci sono sempre ma spente senza. */}
-                          {/* 17/12/2026 — «📥 Carica lista» TOLTO da qui su richiesta di Alberto dopo la prova:
-                              oggi fa una «Nuova Run» e azzera lo stato della run, troppo pericoloso accanto ai
-                              pulsanti di tutti i giorni. Il caricamento resta in Regia; torna qui con i lotti
-                              (pezzo 5), quando caricare non azzerera' piu' niente. */}
+                          {/* 18/12/2026 (v7.6, pezzo 5b) — «📥 Carica lista» TORNA qui, VERDE: scrive le aziende nell'archivio (sarebbe blu) ma subito dopo partono da sole la
+                              classificazione e la pagina LinkedIn con Phantom, che consuma crediti (colori BTN: verde = parte qualcosa fuori e si paga). NON e' piu' una «Nuova Run»:
+                              non azzera niente. Rifiuta se una fase sta lavorando (il rifiuto nomina la fase), prima ancora di aprire il caricamento. */}
+                          <button onClick={apriCarica} disabled={!!loading.avvia}
+                            title={"Carica un elenco di aziende come NUOVO LOTTO (file Easybusiness o inserimento manuale). NON azzera niente.\nSi carica solo se nessuna fase sta lavorando (le aziende ferme in coda non bloccano), dalla pagina al comando.\nDopo il caricamento partono da sole la classificazione e la ricerca della pagina LinkedIn con Phantom, che consuma crediti."}
+                            style={{...BTN.base,...BTN.verde,fontSize:10,padding:"2px 8px",opacity:loading.avvia?0.6:1}}>{loading.avvia?"⟳ Controllo…":"📥 Carica lista"}</button>
                           {icebreakerRun&&(
                             <span style={{display:"inline-flex",alignItems:"center",gap:6,fontSize:10,fontWeight:700,color:"#c4b5fd"}}>
                               ✍ {icebreakerRun.fatti}/{icebreakerRun.totale}
@@ -9899,18 +10244,34 @@ function App() {
                                 per premere il contrario di quello che si voleva. Qui
                                 entrambe le opzioni sono sempre visibili e quella attiva e'
                                 evidenziata, quindi non c'e' niente da indovinare. */}
-                            <Selettore label="Run" valore={importTutteRun?"tutte":"corrente"}
-                              opzioni={[
-                                {v:"corrente", testo:"Corrente", titolo:"Solo le aziende importate in questa run"},
-                                {v:"tutte",    testo:"Tutte",    titolo:"Tutte le aziende del database, di qualunque run"},
-                              ]}
-                              onChange={async v=>{
-                                const attiva = v==="tutte";
-                                if (attiva===importTutteRun) return;
-                                importTutteRunRef.current = attiva;  // subito: openImportDati lo legge ora
-                                setImportTutteRun(attiva);
-                                await openImportDati(attiva ? null : runStart);
-                              }} C={C}/>
+                            {/* IL LOTTO (v7.6, 18/12/2026) — al posto di «Run: corrente / tutte». Tutti i lotti (default) · un lotto per riga, dal piu' recente: nome, data, numero di
+                                aziende · Prima dei lotti (lotto_id nullo). Si combina con i cinque gruppi di stato (filtro in memoria); i conteggi dei gruppi sono calcolati sulle righe
+                                in memoria, che il server ha gia' ristretto al lotto, quindi rispettano la scelta. L'elenco si legge all'ingresso e dopo un caricamento, mai su timer. */}
+                            {(()=>{
+                              const fmt = iso => { try { return new Date(iso).toLocaleDateString("it-IT",{day:"2-digit",month:"2-digit"}); } catch { return "—"; } };
+                              const scelto = lottoFiltro !== "tutti";
+                              return (
+                                <>
+                                  <select value={lottoFiltro} disabled={lottiNonDisponibili}
+                                    onChange={async e=>{
+                                      const v = e.target.value;
+                                      lottoFiltroRef.current = v; setLottoFiltro(v);
+                                      setImportSelected(new Set());
+                                      await openImportDati(null);
+                                    }}
+                                    title={lottiNonDisponibili ? MSG_MANCA_V43 : lotti.errore ? "Non ho potuto leggere l'elenco dei lotti: resta «Tutti i lotti»." : "Quale lista caricata guardare: ogni azienda sa da quale lotto viene."}
+                                    style={{padding:"3px 7px",borderRadius:5,border:`1px solid ${scelto?"#3b82f6":"rgba(148,163,184,0.25)"}`,background:"#0d1117",color:scelto?"#93c5fd":C.text,fontSize:10,cursor:lottiNonDisponibili?"default":"pointer",maxWidth:260}}>
+                                    <option value="tutti">Lotto: tutti</option>
+                                    {lotti.rows.map(l=>(
+                                      <option key={l.id} value={String(l.id)}>{`${l.nome||"(senza nome)"} · ${fmt(l.creato_il)} · ${typeof l.nuove==="number" ? l.nuove : "—"} aziende`}</option>
+                                    ))}
+                                    <option value="prima">{`Prima dei lotti (${lotti.prima===null||lotti.prima===undefined ? "—" : lotti.prima})`}</option>
+                                  </select>
+                                  {lottiNonDisponibili && <span style={{fontSize:10,color:C.orange}} title="La colonna companies.lotto_id si crea con la migrazione v43, che si applica alla pubblicazione.">⚠ {MSG_MANCA_V43}</span>}
+                                  {!lottiNonDisponibili && lotti.letti && lotti.errore && <span style={{fontSize:10,color:C.muted}} title="Lettura dell'elenco dei lotti fallita: non e' «nessun lotto».">Lotti: —</span>}
+                                </>
+                              );
+                            })()}
                             {/* I DOMINI CHE SI CONTRADDICONO — 23/11.
                                 Sta qui e non in Leads perche' la domanda e'
                                 sull'AZIENDA: «questa ditta ha due domini, come
@@ -10577,127 +10938,60 @@ function App() {
         {/* ══ REGIA (v7.1, 17/12/2026): quello che era la scheda Pipeline, senza le due viste Aziende e Persone e senza la riga «Adesso» ══ */}
         {tab==="regia"&&(
           <div className="run-content" style={{padding:"16px 20px",height:"100%",boxSizing:"border-box",display:"flex",flexDirection:"column",animation:"fadeIn .2s ease"}}>
-            {!dropzoneMode&&(
-              <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:8,marginBottom:8,flexShrink:0}}>
-                {/* «Nuova Run» stava nella barra in alto: spostato qui, stesso comportamento e stessa conferma (v7.1) */}
-            {!dropzoneMode&&(
-              <button onClick={()=>nuovaRun("Avviare una nuova run? Lo stato attuale verrà azzerato.")} style={{fontSize:11,fontWeight:600,padding:"4px 12px",background:"rgba(59,130,246,0.08)",border:"1px solid rgba(59,130,246,0.25)",color:"#60a5fa",borderRadius:5,cursor:"pointer",whiteSpace:"nowrap"}}>Nuova Run</button>
-            )}
-                </div>
-            )}
             <TabellaPlancia plancia={plancia}/>
-            {(!runAttivo || dropzoneMode)?(
-              <div style={{width:"100%",flexShrink:0,maxWidth:900,margin:"0 auto",padding:"40px 20px"}}>
-                <div style={{display:"grid",gridTemplateColumns:"1fr 1px 1fr",gap:0,alignItems:"stretch"}}>
-
-                  {/* ── COLONNA SINISTRA: inserimento manuale ── */}
-                  {(()=>{
-                    const validRows = manualRows.filter(r=>r.ragioneSociale.trim());
-                    const updateRow = (i, field, val) => {
-                      setManualRows(prev => {
-                        const next = prev.map((r,idx)=>idx===i?{...r,[field]:val}:r);
-                        // Se l'utente ha digitato nell'ultima riga, aggiunge una riga vuota
-                        const last = next[next.length-1];
-                        if(last.ragioneSociale||last.sitoWeb||last.linkedin) next.push({ragioneSociale:"",sitoWeb:"",linkedin:""});
-                        return next;
-                      });
-                    };
-                    const removeRow = i => setManualRows(prev => {
-                      const next = prev.filter((_,idx)=>idx!==i);
-                      return next.length===0?[{ragioneSociale:"",sitoWeb:"",linkedin:""}]:next;
-                    });
-                    return (
-                      <div style={{paddingRight:28,display:"flex",flexDirection:"column",height:"100%"}}>
-                        <div style={{fontSize:13,fontWeight:700,color:C.accent,marginBottom:12,letterSpacing:.3}}>✏ Inserimento manuale</div>
-                        <div style={{overflowX:"auto",flex:1}}>
-                          <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
-                            <thead>
-                              <tr style={{background:"rgba(59,130,246,0.07)"}}>
-                                {["Ragione sociale","Sito web","LinkedIn"].map(h=>(
-                                  <th key={h} style={{padding:"6px 8px",textAlign:"left",color:C.muted,fontWeight:600,fontSize:10,borderBottom:`1px solid ${C.border}`,whiteSpace:"nowrap"}}>{h}</th>
-                                ))}
-                                <th style={{width:24,borderBottom:`1px solid ${C.border}`}}/>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {manualRows.map((row,i)=>{
-                                const isLast = i===manualRows.length-1;
-                                const isEmpty = !row.ragioneSociale&&!row.sitoWeb&&!row.linkedin;
-                                return (
-                                  <tr key={i} style={{background:i%2===0?"transparent":"rgba(59,130,246,0.03)"}}>
-                                    {[
-                                      {field:"ragioneSociale",placeholder:"Ragione sociale…"},
-                                      {field:"sitoWeb",placeholder:"mariorossi.it"},
-                                      {field:"linkedin",placeholder:"linkedin.com/company/…"},
-                                    ].map(({field,placeholder})=>(
-                                      <td key={field} style={{padding:"3px 4px"}}>
-                                        <input value={row[field]} onChange={e=>updateRow(i,field,e.target.value)}
-                                          placeholder={isLast&&isEmpty?placeholder:""}
-                                          style={{width:"100%",background:"transparent",border:`1px solid ${isEmpty&&!isLast?"transparent":C.border}`,borderRadius:3,padding:"5px 7px",fontSize:11,color:C.text,outline:"none",minWidth:0,boxSizing:"border-box"}}
-                                          onFocus={e=>e.target.style.borderColor=C.accent}
-                                          onBlur={e=>e.target.style.borderColor=isEmpty&&!isLast?"transparent":C.border}/>
-                                      </td>
-                                    ))}
-                                    <td style={{padding:"3px 4px",textAlign:"center"}}>
-                                      {!isEmpty&&<button onClick={()=>removeRow(i)} style={{background:"transparent",border:"none",color:C.muted,cursor:"pointer",fontSize:12,lineHeight:1,padding:"2px 4px"}}>✕</button>}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                        <button onClick={()=>avviaRun("manual")} disabled={validRows.length===0||loading.avvia}
-                          style={{width:"100%",marginTop:12,padding:"10px 0",fontSize:13,fontWeight:700,color:"#fff",
-                            background:validRows.length>0&&!loading.avvia?"linear-gradient(135deg,#3b82f6,#2563eb)":"#1e2a3a",
-                            border:"none",borderRadius:6,cursor:validRows.length>0&&!loading.avvia?"pointer":"not-allowed"}}>
-                          {loading.avvia?"⟳ Avvio in corso...":`▶ Avvia Run${validRows.length>0?` (${validRows.length} ${validRows.length===1?"azienda":"aziende"})`:""}` }
-                        </button>
-                      </div>
-                    );
-                  })()}
-
-                  {/* separatore */}
-                  <div style={{background:C.border,margin:"0 0"}}/>
-
-                  {/* ── COLONNA DESTRA: carica file ── */}
-                  <div style={{paddingLeft:28}}>
-                    <div style={{fontSize:13,fontWeight:700,color:C.accent,marginBottom:16,letterSpacing:.3}}>📂 Carica lista aziende</div>
-                    <div className="dropzone" style={{marginBottom:10}}
-                      onDragOver={e=>{e.preventDefault();e.currentTarget.classList.add('over');}}
-                      onDragLeave={e=>e.currentTarget.classList.remove('over')}
-                      onDrop={e=>{e.preventDefault();e.currentTarget.classList.remove('over');const f=e.dataTransfer.files[0];if(f)setCsvFile(f);}}
-                      onClick={()=>fileRef.current?.click()}>
-                      <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" style={{display:"none"}} onChange={e=>setCsvFile(e.target.files[0])}/>
-                      <div style={{fontSize:24,marginBottom:6}}>📄</div>
-                      <div style={{fontSize:13,fontWeight:600,color:csvFile?C.green:C.text,marginBottom:4}}>
-                        {csvFile?`✓ ${csvFile.name}`:"Trascina il file qui"}
-                      </div>
-                      <div style={{fontSize:11,color:C.muted}}>.xlsx · .xls · .csv — oppure clicca per selezionare</div>
-                    </div>
-                    <button onClick={()=>{
-                      const b64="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";
-                      const a=document.createElement("a");
-                      a.href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,"+b64;
-                      a.download="modello_easybusiness.xlsx";
-                      a.style.display="none";
-                      document.body.appendChild(a);
-                      a.click();
-                      setTimeout(()=>document.body.removeChild(a),100);
-                    }} style={{width:"100%",marginBottom:10,padding:"7px 0",fontSize:11,fontWeight:600,color:C.accent,background:C.accentDim,border:`1px solid rgba(59,130,246,.3)`,borderRadius:5,cursor:"pointer"}}>
-                      ⬇ Scarica modello Excel
-                    </button>
-                    <div style={{display:"flex",gap:8}}>
-                      <button onClick={()=>avviaRun("file")} disabled={!csvFile||loading.avvia}
-                        style={{flex:1,padding:"10px 0",fontSize:13,fontWeight:700,color:"#fff",
-                          background:csvFile&&!loading.avvia?"linear-gradient(135deg,#3b82f6,#2563eb)":"#1e2a3a",
-                          border:"none",borderRadius:6,cursor:csvFile&&!loading.avvia?"pointer":"not-allowed"}}>
-                        {loading.avvia?"⟳ Avvio in corso...":"▶ Avvia Run"}
-                      </button>
-                      {csvFile&&<button onClick={()=>setCsvFile(null)} style={{padding:"10px 14px",fontSize:12,color:C.muted,background:"transparent",border:`1px solid ${C.border}`,borderRadius:6,cursor:"pointer"}}>✕</button>}
-                    </div>
+            {/* I LOTTI (v7.6, 18/12/2026) — gli ultimi 10: nome, data, totale/nuove/duplicate, stato, e quante aziende in ognuno dei cinque gruppi. UNA lettura per lotto
+                (`companies?select=stato&lotto_id=eq.X`, raggruppata con la regola vera `gruppoAzienda`), solo all'ingresso in Regia e con ⟳, MAI su timer. «Nuova Run» e
+                il caricamento sono usciti da Regia: si carica da Aziende. Un clic su un lotto apre Aziende filtrata su quel lotto. */}
+            {(()=>{
+              const fmt = iso => { try { return new Date(iso).toLocaleString("it-IT",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}); } catch { return "—"; } };
+              const th = {padding:"4px 8px",textAlign:"left",color:C.muted,fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:".06em",borderBottom:`1px solid ${C.border}`,whiteSpace:"nowrap"};
+              const td = {padding:"4px 8px",fontSize:11,whiteSpace:"nowrap"};
+              const colStato = {completato:C.green, in_corso:C.yellow, errore:C.red, annullato:C.muted};
+              return (
+                <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,marginBottom:10,flexShrink:0,overflow:"hidden"}}>
+                  <div style={{display:"flex",alignItems:"center",gap:8,padding:"6px 12px",borderBottom:`1px solid ${C.border}`}}>
+                    <span style={{fontSize:9,fontWeight:700,letterSpacing:"0.1em",color:C.muted,textTransform:"uppercase"}}>Lotti</span>
+                    <span style={{fontSize:10,color:C.muted}}>gli ultimi 10 · clic su un lotto = Aziende su quel lotto</span>
+                    <button onClick={leggiLottiRegia} disabled={lottiRegia.caricando} title="Rilegge i lotti e i conteggi per gruppo (una lettura per lotto)"
+                      style={{...BTN.base,...BTN.grigio,padding:"2px 8px",fontSize:10,marginLeft:"auto"}}>{lottiRegia.caricando?"⟳ …":"⟳"}</button>
                   </div>
+                  {lottiNonDisponibili || lottiRegia.manca ? (
+                    <div style={{padding:"8px 12px",fontSize:11,color:C.orange}}>⚠ {MSG_MANCA_V43}.</div>
+                  ) : lottiRegia.errore ? (
+                    <div style={{padding:"8px 12px",fontSize:11,color:C.muted}}>— {lottiRegia.errore} (non e' «nessun lotto»)</div>
+                  ) : !lottiRegia.letti ? (
+                    <div style={{padding:"8px 12px",fontSize:11,color:C.muted}}>…</div>
+                  ) : lottiRegia.righe.length===0 ? (
+                    <div style={{padding:"8px 12px",fontSize:11,color:C.muted}}>Nessun lotto ancora: le aziende di prima dei lotti stanno in «Prima dei lotti» di Aziende. Si carica da Aziende → 📥 Carica lista.</div>
+                  ) : (
+                    <table style={{width:"100%",borderCollapse:"collapse"}}>
+                      <thead><tr>
+                        <th style={th}>Lotto</th><th style={th}>Data</th><th style={th}>Totale</th><th style={th}>Nuove</th><th style={th}>Doppie</th><th style={th}>Stato</th>
+                        {GRUPPI_STATO_AZIENDA.map(g=><th key={g.id} style={{...th,color:g.col}} title={g.spiega}>{g.titolo}</th>)}
+                      </tr></thead>
+                      <tbody>
+                        {lottiRegia.righe.map(l=>(
+                          <tr key={l.id} onClick={()=>apriLotto(l.id)} style={{cursor:"pointer",borderBottom:`1px solid ${C.border}`}} title="Apri Aziende su questo lotto">
+                            <td style={{...td,color:C.text,fontWeight:600,maxWidth:260,overflow:"hidden",textOverflow:"ellipsis"}}>{l.nome||"(senza nome)"}</td>
+                            <td style={{...td,color:C.muted}}>{fmt(l.creato_il)}</td>
+                            <td style={td}>{typeof l.totale==="number"?l.totale:"—"}</td>
+                            <td style={td}>{typeof l.nuove==="number"?l.nuove:"—"}</td>
+                            <td style={td}>{typeof l.duplicate==="number"?l.duplicate:"—"}</td>
+                            <td style={{...td,color:colStato[l.stato]||C.muted,fontWeight:700}}>{l.stato}</td>
+                            {GRUPPI_STATO_AZIENDA.map(g=>(
+                              <td key={g.id} style={{...td,color:l.riepilogo&&l.riepilogo.gruppi[g.id]>0?g.col:C.muted,opacity:l.riepilogo&&l.riepilogo.gruppi[g.id]>0?1:0.5}}>{l.riepilogo?l.riepilogo.gruppi[g.id]:"—"}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
+              );
+            })()}
+            {!runAttivo?(
+              <div style={{width:"100%",flexShrink:0,maxWidth:900,margin:"0 auto",padding:"24px 20px",fontSize:12,color:C.muted,lineHeight:1.6}}>
+                Nessuna run: le code (classificazione, Phantom, HubSpot) lavorano sull'archivio intero, non su una lista. Per portare dentro una lista nuova: Aziende → 📥 Carica lista (diventa un lotto, non azzera niente).
               </div>
             ):(
               <div style={{display:"flex",flexDirection:"column",gap:16,flex:1,minHeight:0,overflow:"hidden",position:"relative"}}>
@@ -13041,10 +13335,9 @@ function App() {
                   let mancanti = chiesti.filter(id=>!mappa.has(id));
                   // Se ne mancano, quasi sempre e' perche' siamo sulla run
                   // corrente: si ricarica tutto il database una volta sola.
-                  if (mancanti.length && !importTutteRunRef.current) {
-                    importTutteRunRef.current = true;
-                    setImportTutteRun(true);
-                    pushLog("info","⌸ Righe non caricate — passo a tutte le run");
+                  if (mancanti.length && lottoFiltroRef.current !== "tutti") {
+                    lottoFiltroRef.current = "tutti"; setLottoFiltro("tutti");
+                    pushLog("info","⌸ Righe non caricate — passo a tutti i lotti");
                     await openImportDati(null);
                     righe = importDatiRowsRef.current || righe;
                     mappa = new Map(righe.map(r=>[String(r.id), r.id]));
