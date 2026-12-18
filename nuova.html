@@ -551,7 +551,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "7.7";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "7.8";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1577,6 +1577,22 @@ const riepilogoCercaPersone = (esito, ambito) => {
   righe.push("", "Scrive in archivio le code (reversibile). Non parte nessun invio: lo Scraper e l'estensione Facebook si avviano a mano.", "", "Procedo?");
   return righe.join("\n");
 };
+// Il testo quando NESSUNA e' pronta — 18/12/2026 (v7.8). Prima solo un toast «Nessuna delle N aziende e' pronta» (il motivo andava nel log di Regia, che
+// Alberto non guarda): il caso vero e' Antincendio Europa Unita (7855) e GRUPPO SERVIZI SICUREZZA (6752), gia' in coda Scraper dal primo clic delle 10:44 UTC.
+// Regola giusta, messaggio muto. Ora la stessa finestra di riepilogo, ma INFORMATIVA: un solo «Ho capito», niente «Procedo?» e niente «Scrive in archivio…»
+// (non scrive niente). Restituisce {titolo, testo} per il modale informativo.
+const riepilogoNessunaPronta = (esito, ambito) => {
+  const n = esito.saltate.length;
+  const righe = [`${ambito}`, "", `Nessuna e' pronta: ${n === 1 ? "la 1 azienda e' stata saltata" : `le ${n} aziende sono state saltate`}.`];
+  if (esito.motivi.length) {
+    righe.push("", "Saltate, per motivo:");
+    const MAX = 8;
+    esito.motivi.slice(0, MAX).forEach(m => righe.push(`   ${m.n} — ${m.motivo}`));
+    if (esito.motivi.length > MAX) righe.push(`   …e altre ${esito.motivi.slice(MAX).reduce((s, m) => s + m.n, 0)} per altri ${esito.motivi.length - MAX} motivi`);
+  }
+  righe.push("", "Non e' stato scritto niente.");
+  return {titolo: "🔎 Cerca persone — nessuna azienda pronta", testo: righe.join("\n")};
+};
 // ── CERCA PERSONE: FINE ──────────────────────────────────────────────────────
 
 // Un SUGGERIMENTO di nome dall'indirizzo del profilo, da controllare sul
@@ -1698,6 +1714,41 @@ const statoFasiServer = ({righe, adesso, assestamentoMs = ASSESTAMENTO_FASE_MS})
   });
   return attive;
 };
+// ── 18/12/2026 (v7.8) LA PAUSA CHE NON C'ERA. Il primo giro vero di Alberto (lotto 1, pagina online v7.7) ha misurato: import completato 10:59:04 → prima azienda classificata
+// 10:59:16 (12 s); classifica completato 11:00:40 → `phantom_inviato_il` 11:00:42 (2 s); company completato 11:01:48 → hubspot completato 11:01:57 (9 s). I collaudi passavano
+// perche' iniettavano un `pipelineServerRef` fresco; dal vivo non lo era, e soprattutto TRE auto-avvii non passavano da `fetchCounters` ma da `useEffect` sulle fasi locali,
+// senza nessun controllo: classificatore (effetto «Auto-avvio classificazione quando passa ad attesa_utente»), Phantom (effetto «Avvia Company Page quando classificazione e'
+// completata»), HubSpot (effetto «classifica E company completati»). In piu' `fetchCounters` decideva con la lettura di `pipeline_state` del giro PRIMA (scritta in coda).
+// `faseLibera` e' la regola UNICA, pura, chiamata da ogni auto-avvio: si parte solo se nessuna fase e' `in_corso` e nessuna e' stata chiusa da meno di `assestamentoMs`.
+// La chiusura conta da DUE fonti: il timbro del server (`righeServer`, riga di pipeline_state) e l'ora locale in cui QUESTA pagina ha chiuso la fase (`chiusureLocali`:
+// {fase: ms}), perche' il server puo' non averla ancora scritta / riletta. `righeServer` null = non lette = NON libera («non so» non e' «libera»).
+// `ignoraInCorso`: fasi la cui riga `in_corso` non blocca (l'effetto del classificatore ignora `classifica`, che e' in attesa_utente proprio perche' sta per partire).
+// Ritorna {libera, tipo: "non_letto"|"fase"|"assestamento"|null, motivo, attesaMs (null se non si sa), fasiInCorso:[id], appena:[{fase, residuoSec, timbro}]}.
+const faseLibera = ({righeServer, chiusureLocali, fasiLocali, adesso, assestamentoMs = ASSESTAMENTO_FASE_MS, ignoraInCorso = []}) => {
+  const nome = x => ETICHETTE_FASI[x] || x;
+  const server = statoFasiServer({righe: righeServer, adesso, assestamentoMs});
+  if (server === null) return {libera:false, tipo:"non_letto", attesaMs:null, fasiInCorso:[], appena:[], motivo:"non ho potuto leggere lo stato delle fasi sul server: non so se una fase e' attiva"};
+  const inCorso = [], appena = [];
+  server.forEach(x => {
+    if (x.perche === "in_corso") { if (!ignoraInCorso.includes(x.fase)) inCorso.push(x.fase); }
+    else appena.push({fase:x.fase, residuoSec:x.residuoSec, timbro:x.timbro});
+  });
+  (fasiLocali || []).forEach(f => { if (FASI_DELLA_PIPELINE.includes(f.id) && f.stato === "in_corso" && !ignoraInCorso.includes(f.id)) inCorso.push(f.id); });
+  Object.keys(chiusureLocali || {}).forEach(fase => {
+    const ms = chiusureLocali[fase];
+    if (typeof ms !== "number" || isNaN(ms)) return;
+    const resta = assestamentoMs - (adesso - ms);
+    if (resta > 0) appena.push({fase, residuoSec:Math.max(1, Math.ceil(resta / 1000)), timbro:"locale|" + ms});
+  });
+  const inCorsoU = [...new Set(inCorso)];
+  if (inCorsoU.length) return {libera:false, tipo:"fase", attesaMs:null, fasiInCorso:inCorsoU, appena, motivo:`${inCorsoU.map(nome).join(" e ")} ${inCorsoU.length > 1 ? "sono attive" : "e' attiva"}`};
+  if (appena.length) {
+    const noti = appena.filter(x => x.residuoSec !== null && x.residuoSec !== undefined);
+    return {libera:false, tipo:"assestamento", attesaMs: noti.length === appena.length ? Math.max(...noti.map(x => x.residuoSec)) * 1000 : null, fasiInCorso:[], appena,
+      motivo:`${[...new Set(appena.map(x => nome(x.fase)))].join(" e ")} si e' appena conclusa: pausa di assestamento`};
+  }
+  return {libera:true, tipo:null, attesaMs:0, fasiInCorso:[], appena:[], motivo:"nessuna fase attiva ne' chiusa da meno di " + Math.round(assestamentoMs / 1000) + " s"};
+};
 const testoAssestamento = (nomeFase, residuoSec) =>
   `⏳ ${nomeFase} si è appena conclusa: attendo ancora ${residuoSec === null || residuoSec === undefined ? "qualche" : residuoSec} s per essere sicuro che non riparta`;
 // IL SYNC HUBSPOT DOPO PHANTOM (Alberto, 18/12: «Sì, aspetta»: deve rispettare la regola delle fasi). Il cancello resta quello dei TIMBRI (dal 5/10: ogni azienda del lotto ha
@@ -1706,13 +1757,15 @@ const testoAssestamento = (nomeFase, residuoSec) =>
 //   a) assestamento di Phantom: `adesso - max(phantom_esito_il del lotto) >= ASSESTAMENTO_FASE_MS` (timbro del server, gia' nella risposta che si legge);
 //   b) nessun'altra fase attiva, con la regola condivisa (`statoFasiServer` + le fasi locali), ESCLUDENDO `company`: Phantom puo' restare `in_corso` finche' Make non scrive
 //      `completato`, e se contasse bloccherebbe per sempre. `fasiServer` null (non letto/scaduto) = occupata. Ritorna {ok, motivo, attesaMs, tipo}.
-const puoSincronizzareDopoPhantom = ({aziende, adesso, fasiServer, fasiLocali = [], assestamentoMs = ASSESTAMENTO_FASE_MS}) => {
+const puoSincronizzareDopoPhantom = ({aziende, adesso, fasiServer, fasiLocali = [], chiusureLocali = {}, assestamentoMs = ASSESTAMENTO_FASE_MS}) => {
   const nome = x => ETICHETTE_FASI[x] || x;
   if (!Array.isArray(fasiServer)) return {ok:false, tipo:"non_letto", attesaMs:null, motivo:"⏳ aggiornamento HubSpot dopo Phantom in attesa: non ho potuto leggere lo stato delle fasi"};
   const attive = fasiServer.filter(x => x.fase !== "company");
   const inCorso = attive.filter(x => x.perche === "in_corso").map(x => nome(x.fase)).concat(fasiLocali);
   if (inCorso.length) return {ok:false, tipo:"fase", attesaMs:null, motivo:`⏳ aggiornamento HubSpot dopo Phantom in attesa: ${[...new Set(inCorso)].join(" e ")} ${inCorso.length > 1 ? "sono attive" : "e' attiva"}`};
-  const appena = attive.filter(x => x.perche === "assestamento");
+  // v7.8: anche una fase chiusa da QUESTA pagina da meno della pausa (ora locale), `company` esclusa come sopra (per Phantom conta il timbro delle aziende)
+  const appenaLocali = Object.keys(chiusureLocali || {}).filter(f => f !== "company" && typeof chiusureLocali[f] === "number" && assestamentoMs - (adesso - chiusureLocali[f]) > 0).map(f => ({fase:f}));
+  const appena = attive.filter(x => x.perche === "assestamento").concat(appenaLocali);
   if (appena.length) return {ok:false, tipo:"fase", attesaMs:null, motivo:`⏳ aggiornamento HubSpot dopo Phantom in attesa: ${appena.map(x => nome(x.fase)).join(" e ")} si è appena conclusa`};
   const t = (aziende || []).map(a => Date.parse(a.phantom_esito_il)).filter(n => !isNaN(n));
   if (!(aziende || []).length) return {ok:true, tipo:null, attesaMs:0, motivo:"nessuna azienda nel lotto"};
@@ -1855,7 +1908,18 @@ const FASI_PLANCIA = [
 ];
 const inOrarioDiLavoro = (ms) => { const d = new Date(ms); const g = d.getDay(); return g >= 1 && g <= 5 && d.getHours() >= 8 && d.getHours() < 20; };
 const minutiTesto = (min) => min < 1 ? "meno di 1 min" : min < 90 ? `circa ${Math.round(min)} min` : `circa ${Math.round(min / 60)} h`;
-const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, adesso, alComando, ritmo, piuVecchioInCoda, inPausa, occupataDaAltro}) => {
+// 18/12/2026 (v7.8) — LE DUE SOGLIE DI PHANTOM. Alberto: «Pagina LinkedIn 2 · lavora» in verde, ma FASSI EMILIA 7874 e Gss Fire 7879 (classificata, inviate
+// 09:38:20 UTC, nessun esito) erano gia' state dichiarate abbandonate dalla pagina dopo 5 min: un invio senza esito oltre l'abbandono NON e' lavoro in corso.
+// `abbandonoPhantomMs(n)` e' la STESSA formula di `attesaPhantom` (la pagina la usa per dichiarare abbandonato un lotto di n aziende: max(5 min, n × 30 s)).
+// Per un invio senza esito, dall'invio:
+//   · fino all'abbandono             → «in attesa di risposta» (in_coda; «lavora» solo se c'e' un `phantom_esito_il` recente, dentro il ritmo)
+//   · oltre l'abbandono              → «N senza risposta» (silenzio, grigio): un problema da guardare, non un guasto provato
+//   · oltre max(abbandono, 80 min)   → «piantata» (rosso, la prova della v7.5: p95 misurato 80 min)
+// CONFLITTO fra le due soglie: per un lotto piccolo l'abbandono (5 min) viene PRIMA dei 80 min, quindi c'e' una fascia grigia 5–80 min. Per un lotto grande
+// (> 160 aziende: n × 30 s supera 80 min) e' il contrario, e il rosso aspetta la fine dell'attesa della pagina: dire «piantata» mentre la pagina sta ancora
+// legittimamente aspettando sarebbe un falso allarme. Percio' il rosso e' oltre il PIU' ALTO dei due.
+const abbandonoPhantomMs = n => Math.max(5 * 60 * 1000, (n || 0) * 30 * 1000);
+const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, inviateSenzaEsito, adesso, alComando, ritmo, piuVecchioInCoda, inPausa, occupataDaAltro}) => {
   const def = FASI_PLANCIA.find(f => f.chiave === fase);
   const esito = (stato, perche, extra) => ({stato, perche, silenzioMin:null, fineStimataMin:null, fineTesto:null, azienda:null, ...extra});
   if (!def) return esito(null, "fase sconosciuta");
@@ -1872,14 +1936,23 @@ const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, adesso, alCom
   if (coda === 0 && inCorso === null) return esito("ferma", "niente in coda: niente da fare", dati);
   const lento = r.lento * 1000;
   const provv = r.provvisoria ? " (soglia provvisoria: il ritmo di questa fase non e' misurato)" : "";
-  // la PROVA di Phantom: un'azienda inviata e senza esito oltre il p95 misurato
+  // la PROVA di Phantom: un'azienda inviata e senza esito (vedi «LE DUE SOGLIE DI PHANTOM» sopra)
   if (r.piantata === "prova" && inCorso !== null) {
     const nome = piuVecchioInCorso.nome || "un'azienda";
+    const n = Math.max(1, Number(inviateSenzaEsito) || 1);
     const trascorso = ora - inCorso;
-    if (trascorso > lento)
-      return esito("piantata", `${nome} e' stata inviata a Phantom ${Math.round(min(trascorso))} min fa e non ha ancora un esito: oltre il p95 misurato (${Math.round(min(lento))} min)`,
-        {...dati, azienda: nome, silenzioMin: min(trascorso)});
-    return esito("lavora", `${nome} e' da ${Math.round(min(trascorso))} min da Phantom: dentro il ritmo normale (fino a ${Math.round(min(lento))} min)`, {...dati, azienda: nome});
+    const abbandono = abbandonoPhantomMs(n);
+    const durataTesto = ms => min(ms) >= 90 ? `${Math.round(min(ms) / 60)} h` : `${Math.round(min(ms))} min`;
+    if (trascorso > Math.max(lento, abbandono))
+      return esito("piantata", `${n} ${n === 1 ? "azienda inviata" : "aziende inviate"} a Phantom senza esito; la piu' vecchia, ${nome}, da ${Math.round(min(trascorso))} min: oltre il p95 misurato (${Math.round(min(lento))} min) e oltre l'attesa della pagina (${Math.round(min(abbandono))} min)`,
+        {...dati, azienda: nome, silenzioMin: min(trascorso), senzaRisposta: n});
+    if (trascorso > abbandono)
+      return esito("silenzio", `${n} senza risposta: ${nome} e' stata inviata a Phantom ${Math.round(min(trascorso))} min fa, la pagina l'ha gia' dichiarata abbandonata dopo ${Math.round(min(abbandono))} min; non e' ancora un guasto provato (rosso oltre ${Math.round(min(Math.max(lento, abbandono)))} min)`,
+        {...dati, azienda: nome, silenzioMin: min(trascorso), silenzioTesto: durataTesto(trascorso), senzaRisposta: n});
+    if (ultima !== null && ora - ultima <= lento)
+      return esito("lavora", `ultimo esito ${Math.round(min(ora - ultima))} min fa, dentro il ritmo normale; ${nome} e' da ${Math.round(min(trascorso))} min da Phantom (la pagina aspetta fino a ${Math.round(min(abbandono))} min)`, {...dati, azienda: nome});
+    return esito("in_coda", `in attesa di risposta: ${nome} e' stata inviata a Phantom ${Math.round(min(trascorso))} min fa, la pagina aspetta fino a ${Math.round(min(abbandono))} min; nessun esito recente, non c'e' prova che stia lavorando`,
+      {...dati, azienda: nome, attesaRisposta: true});
   }
   // lavora = un timbro nuovo dentro il ritmo normale della fase
   if (ultima !== null && ora - ultima <= lento)
@@ -1908,7 +1981,27 @@ const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, adesso, alCom
     return esito("piantata", `coda piena e nessun timbro da ${Math.round(min(silenzio))} min, oltre il p99 misurato (${Math.round(min(lento))} min), con una pagina al comando${piuVecchia}`, {...dati, azienda, silenzioMin: min(silenzio)});
   // 18/12/2026 — il tooltip di MINGIOX diceva «silenzio da 5523 min (4 giorni)»: oltre 90 min si scrive in ore, oltre 2 giorni in giorni
   const durata = silenzio >= 2*24*60*60000 ? `${Math.round(silenzio / 86400000)} giorni` : min(silenzio) >= 90 ? `${Math.round(min(silenzio) / 60)} h` : `${Math.round(min(silenzio))} min`;
-  return esito("silenzio", `silenzio da ${durata}, oltre il ritmo normale (${Math.round(min(lento))} min): non c'e' una prova che sia rotto${provv}${piuVecchia}`, {...dati, azienda, silenzioMin: min(silenzio)});
+  return esito("silenzio", `silenzio da ${durata}, oltre il ritmo normale (${Math.round(min(lento))} min): non c'e' una prova che sia rotto${provv}${piuVecchia}`, {...dati, azienda, silenzioMin: min(silenzio), silenzioTesto: durata});
+};
+// IL TESTO DEL CHIP — 18/12/2026 (v7.8). Alberto: «non sono chiari questi badge… Scraper 2 lo vedo in Trovare, Hubspot 2 non lo capisco, Linkedin 2 cosa vuol
+// dire?»: il numero della coda doppiava le caselle della barra e non diceva niente. Ora il chip dice in PAROLE cosa fa la fase («Classificazione: ferma»);
+// il numero entra solo quando E' lo stato («2 senza risposta», «2 da aggiornare»). La coda resta nel tooltip e nella tabella Plancia. Funzione PURA.
+const testoChipFase = (riga) => {
+  const {chiave, stato, coda, azienda, silenzioTesto, senzaRisposta, attesaRisposta} = riga || {};
+  switch (stato) {
+    case "ferma": return "ferma";
+    case "lavora": return "lavora";
+    case "fuori_orario": return "fuori orario";
+    case "in_coda": return attesaRisposta ? "in attesa di risposta" : "in coda";
+    case "silenzio":
+      if (senzaRisposta) return `${senzaRisposta} senza risposta (abbandonate)`;
+      if (chiave === "hubspot" && typeof coda === "number") return `${coda} da aggiornare, in silenzio${silenzioTesto ? " da " + silenzioTesto : ""}`;
+      return `in silenzio${silenzioTesto ? " da " + silenzioTesto : ""}`;
+    case "piantata":
+      if (senzaRisposta) return `piantata, ${senzaRisposta} senza risposta${azienda ? ` (${azienda}${senzaRisposta > 1 ? " e altre" : ""})` : ""}`;
+      return `piantata${azienda ? " · " + azienda : ""}`;
+    default: return "non letta";
+  }
 };
 // ── LA PLANCIA: FINE
 
@@ -1945,8 +2038,7 @@ const ChipsPlancia = ({plancia}) => {
         <span key={r.chiave} title={tooltipPlancia(r, plancia.vistoIl)}
           style={{display:"inline-flex",alignItems:"center",gap:4,fontSize:10,padding:"2px 7px",borderRadius:10,whiteSpace:"nowrap",cursor:"help",
             color:s.col,background:s.bg,border:`1px solid ${s.bordo}`,fontWeight:r.stato==="piantata"?700:400}}>
-          <span>{s.segno}</span><span>{r.nome}</span><b style={{fontWeight:700}}>{r.coda === null ? "—" : r.coda}</b>
-          {r.stato==="piantata" && r.azienda && <span style={{opacity:.9}}>· {r.azienda}</span>}
+          <span>{s.segno}</span><span>{r.nome}: {testoChipFase(r)}</span>
         </span>); })}
     </div>
   );
@@ -2988,7 +3080,7 @@ function App() {
   // storta di Phantombuster faccia scadere un lotto che sta solo andando piano.
   // Con trenta il margine raddoppia: 400 aziende hanno tre ore e venti a
   // disposizione contro l'ora e mezza che servono davvero.
-  const attesaPhantom = n => Math.max(5 * 60 * 1000, (n || 0) * 30 * 1000);
+  const attesaPhantom = abbandonoPhantomMs;   // 18/12/2026 (v7.8): la formula sta nel blocco della plancia, una sola, per non far divergere chip e pagina
   // Quando il lotto e' partito davvero. Diverso da autoPhantomFiredAtRef, che
   // ogni giro di polling viene spostato in avanti per non far scadere il guard:
   // spostandosi, non puo' misurare nulla. Questo invece si scrive una volta al
@@ -3051,7 +3143,25 @@ function App() {
   const pendingPhantomHubspotRef = React.useRef([]); // IDs aziende Code-path in attesa di sync HubSpot dopo Phantom
   const syncDaCodeDalRef = React.useRef(0); // quando e' partito il sync HubSpot da Code: vedi pipelineOccupata
   const lavoroAManoRef = React.useRef(false); // ✍ Icebreaker in corso: occupa la pipeline
+  const chiusureLocaliRef = React.useRef({});   // v7.8: {fase: ms} ora locale in cui QUESTA pagina ha chiuso una fase (vedi `faseLibera`)
   const pipelineServerRef = React.useRef({righe:null, lettoIl:0});   // ultime righe di pipeline_state lette dal polling (v7.6: assestamento)
+  // v7.8 — il cancello degli auto-avvii da useEffect (classificatore, Phantom, HubSpot): UNA regola, `faseLibera`, sulle righe di pipeline_state lette dal polling
+  // (`pipelineServerRef`, scritto in cima a ogni giro di fetchCounters; piu' vecchie di 60 s = «non so» = non libera) e sulle chiusure fatte da questa pagina.
+  // Se non e' libera, `ripassaFra` fa rivalutare l'effetto allo scadere della pausa (un solo timer alla volta, mai un ciclo: e' il solo modo in cui un effetto
+  // fermo dal cancello riparte senza aspettare un cambio di `fasi`). `logCancelloRef` dice il motivo UNA volta per motivo, non a ogni giro.
+  const [pausaTick, setPausaTick] = useState(0);
+  const ripassoRef = React.useRef(null), logCancelloRef = React.useRef("");
+  const faseLiberaOra = (nomeLancio, ignoraInCorso = []) => {
+    const c = pipelineServerRef.current;
+    const righe = (c.righe && Date.now() - c.lettoIl < 60 * 1000) ? c.righe : null;
+    const v = faseLibera({righeServer: righe, chiusureLocali: chiusureLocaliRef.current, fasiLocali: fasiRef.current, adesso: Date.now(), ignoraInCorso});
+    if (!v.libera) {
+      const chiave = nomeLancio + "|" + v.tipo + "|" + v.motivo;
+      if (logCancelloRef.current !== chiave) { logCancelloRef.current = chiave; pushLog("info", `⏳ ${nomeLancio} in attesa: ${v.motivo}${v.attesaMs ? ` (ancora ${Math.ceil(v.attesaMs / 1000)} s)` : ""}`); }
+      if (!ripassoRef.current) ripassoRef.current = setTimeout(() => { ripassoRef.current = null; setPausaTick(t => t + 1); }, v.attesaMs ? v.attesaMs + 500 : 5000);
+    }
+    return v;
+  };
   const assestamentoDettoRef = React.useRef(new Set());
   const attesaSyncDettaRef = React.useRef("");   // l'ultimo motivo scritto nel log per il sync post-Phantom in attesa
   // I lavori lunghi che non hanno una scheda (3/12/2026): chiave → frase.
@@ -3680,7 +3790,7 @@ function App() {
       // azioni: il lancio di Phantom e il sync HubSpot. Troncarli a 500
       // significava lavorare mezzo lotto credendo di averlo finito, quindi si
       // scaricano a pagine. L'ordinamento per id serve allo spareggio.
-      const [rAll, rLiOk, rAmb, rEB, rNuovo, rHubspot, rHsErrore, classificataRows, liUpdRows] = await Promise.all([
+      const [rAll, rLiOk, rAmb, rEB, rNuovo, rHubspot, rHsErrore, classificataRows, liUpdRows, rPipeline] = await Promise.all([
         fetch(`${url}/rest/v1/companies?select=id&limit=1${ts}`, {headers: h}),
         fetch(`${url}/rest/v1/companies?select=id&stato=eq.linkedin_ok&limit=1${ts}`, {headers: h}),
         fetch(`${url}/rest/v1/companies?select=id&stato=eq.url_ambigua&limit=1${ts}`, {headers: h}),
@@ -3708,7 +3818,15 @@ function App() {
         // Accertato il 6 ottobre: 20 aziende ferme in linkedin_upd dal 21-24
         // settembre, in attesa da due settimane senza che nulla lo segnalasse.
         sbTutte(url, h, `companies?select=id,nome&stato=eq.linkedin_upd&order=id.asc`),
+        // 18/12/2026 (v7.8): `pipeline_state` si legge QUI, nello stesso Promise.all, e le decisioni di QUESTO giro usano QUESTA lettura. Prima la riga si leggeva in fondo
+        // al giro e finiva in `pipelineServerRef` «per il giro dopo»: le decisioni avevano fino a 10 s di ritardo, e un import di 0,2 s fra due letture non si vedeva mai
+        // (primo giro vero di Alberto, 18/12: la pausa di 90 s non c'e' mai stata). Nessuna richiesta in piu': e' la stessa che stava in fondo. Un errore di rete = null.
+        fetch(`${url}/rest/v1/pipeline_state?select=fase,stato,dettaglio,aggiornato_il`, {headers: {apikey: key, Authorization: `Bearer ${sbBearer()}`}}).catch(() => null),
       ]);
+      // `righePipelineGiro`: le righe di pipeline_state lette in questo giro, oppure null (lettura fallita: «non so», cioe' nessun auto-avvio).
+      let righePipelineGiro = null;
+      try { if (rPipeline && rPipeline.ok) { const j = await rPipeline.json(); if (Array.isArray(j)) righePipelineGiro = j; } } catch(e) { righePipelineGiro = null; }
+      if (righePipelineGiro) pipelineServerRef.current = {righe: righePipelineGiro, lettoIl: Date.now()};   // anche per gli auto-avvii da useEffect (vedi `faseLiberaOra`)
       const count = r => parseInt(r.headers.get("content-range")?.split("/")?.[1] ?? "0");
       const az_input    = rAll.ok          ? count(rAll)          : null;
       const az_output   = rLiOk.ok        ? count(rLiOk)         : null;
@@ -3764,12 +3882,11 @@ function App() {
       // legge GIA' a ogni giro piu' sotto (nessuna lettura in piu'); l'ultima lettura buona vale 5 minuti, poi «non so» = occupata. Vale per classificatore, Phantom e
       // sync HubSpot automatici: tutti decidono su `pipelineInCorso`. (Il sync «post-Phantom» piu' sotto NON la guarda: e' la coda dello stesso lotto Phantom.)
       {
-        const c = pipelineServerRef.current;
-        const righeServer = (c.righe && Date.now() - c.lettoIl < 5 * 60 * 1000) ? c.righe : null;
-        const fasiServer = statoFasiServer({righe: righeServer, adesso: Date.now()});
-        if (!pipelineInCorso && (fasiServer === null || fasiServer.length > 0)) {
+        // v7.8: la regola e' `faseLibera` (la stessa degli auto-avvii da useEffect), sulle righe di QUESTO giro e sulle chiusure fatte da questa pagina.
+        const v = faseLibera({righeServer: righePipelineGiro, chiusureLocali: chiusureLocaliRef.current, fasiLocali: fasiRef.current, adesso: Date.now()});
+        if (!pipelineInCorso && !v.libera) {
           pipelineInCorso = true;
-          (fasiServer || []).filter(x => x.perche === "assestamento").forEach(x => {
+          v.appena.forEach(x => {
             const k = x.fase + "|" + x.timbro;
             if (assestamentoDettoRef.current.has(k)) return;   // una volta per chiusura, non a ogni giro
             assestamentoDettoRef.current.add(k);
@@ -3936,12 +4053,11 @@ function App() {
             // che puo' restare in_corso finche' Make non scrive completato e bloccherebbe per sempre. Se no, gli id tornano in pending (si riprova al giro dopo) e
             // `autoPhantomFiringRef` resta alzato: ne' Phantom ne' il sync delle linkedin_upd ripartono nel frattempo. Il ramo dell'abbandono (qui sopra) non cambia.
             {
-              const c = pipelineServerRef.current;
-              const righeServer = (c.righe && Date.now() - c.lettoIl < 5 * 60 * 1000) ? c.righe : null;
+              const righeServer = righePipelineGiro;   // v7.8: la lettura di QUESTO giro, non quella del giro prima
               const locali = (fasiRef.current || []).filter(f => FASI_DELLA_PIPELINE.includes(f.id) && f.id !== "company" && f.stato === "in_corso").map(f => ETICHETTE_FASI[f.id] || f.id)
                 .concat(lavoroAManoRef.current ? ["lavoro a mano sull'agente"] : [])
                 .concat(syncDaCodeDalRef.current && Date.now() - syncDaCodeDalRef.current < FINESTRA_SYNC_DA_CODE ? ["sync HubSpot"] : []);
-              const v = puoSincronizzareDopoPhantom({aziende, adesso: Date.now(), fasiServer: statoFasiServer({righe: righeServer, adesso: Date.now()}), fasiLocali: locali});
+              const v = puoSincronizzareDopoPhantom({aziende, adesso: Date.now(), fasiServer: statoFasiServer({righe: righeServer, adesso: Date.now()}), fasiLocali: locali, chiusureLocali: chiusureLocaliRef.current});
               if (!v.ok) {
                 pendingPhantomHubspotRef.current = idsAll;   // si riprova al giro dopo
                 autoPhantomFiringRef.current = true;         // il lotto non e' chiuso: niente Phantom ne' sync linkedin_upd nel frattempo
@@ -4091,12 +4207,9 @@ function App() {
       }
 
       // Leggi pipeline_state da Supabase e aggiorna fasi
-      const rPipeline = await fetch(`${url}/rest/v1/pipeline_state?select=fase,stato,dettaglio,aggiornato_il`, {
-        headers: {apikey: key, Authorization: `Bearer ${sbBearer()}`}
-      });
-      if (rPipeline.ok) {
-        const pipelineRows = await rPipeline.json();
-        if (Array.isArray(pipelineRows)) pipelineServerRef.current = {righe: pipelineRows, lettoIl: Date.now()};   // v7.6: per l'assestamento, a giro dopo
+      // (v7.8: le righe sono quelle gia' lette in cima al giro, `righePipelineGiro`: nessuna seconda richiesta)
+      if (righePipelineGiro) {
+        const pipelineRows = righePipelineGiro;
         const primaLettura = !pipelineGiaLettoRef.current;
         pipelineGiaLettoRef.current = true;
         if (pipelineRows && pipelineRows.length > 0) {
@@ -4800,12 +4913,13 @@ function App() {
     if (autoProceedUrl) {
       // Lucchetto: il flag resta alzato e riparte quando questa pagina prende il comando.
       if (!alComandoPer("Avvio HubSpot dopo gli URL")) return;
+      if (!faseLiberaOra("Avvio HubSpot dopo gli URL").libera) return;   // v7.8: pausa di assestamento (il flag resta alzato e l'effetto riparte da `pausaTick`)
       setAutoProceedUrl(false);
       // Non procedere se HubSpot è già stato chiamato per questo run
       if (runId && localStorage.getItem(`grizzly_hubspot_fired_${runId}`)) return;
       setTimeout(() => continuaDopoUrl(), 1500);
     }
-  }, [autoProceedUrl, continuaDopoUrl, runId, comando.alComando]);
+  }, [autoProceedUrl, continuaDopoUrl, runId, comando.alComando, pausaTick]);
 
   // Quando classifica E company sono entrambi completati → avvia HubSpot automaticamente
   // Guard unico: stato hubspot (se non è bloccato, qualcuno ha già sparato) + localStorage cross-session
@@ -4818,8 +4932,10 @@ function App() {
     if (!["bloccato","in_attesa"].includes(hubspotFase?.stato)) return; // guard stato — previene doppio lancio
     if (runId && localStorage.getItem(`grizzly_hubspot_fired_${runId}`)) return; // guard cross-session
     if (!alComandoPer("Avvio HubSpot a classificazione e company page completate")) return;
+    // v7.8: la pausa di assestamento. 18/12: company completato 11:01:48 (Make 1) → hubspot completato 11:01:57 (9 s): partiva da solo, senza guardare niente.
+    if (!faseLiberaOra("Avvio HubSpot a classificazione e company page completate").libera) return;
     continuaDopoUrl();
-  }, [fasi, runId, continuaDopoUrl, comando.alComando]);
+  }, [fasi, runId, continuaDopoUrl, comando.alComando, pausaTick]);
 
   // Quando hubspot completa → attiva lemlist
   useEffect(() => {
@@ -4908,6 +5024,9 @@ function App() {
     // Lucchetto: stessa regola della pausa. Non si segna classificaAutoRef, cosi'
     // l'effetto riparte da solo quando questa pagina prende il comando.
     if (!alComandoPer("Auto-avvio classificazione")) return;
+    // v7.8: la pausa di assestamento anche qui. 18/12: import completato 10:59:04 → prima azienda classificata 10:59:16 (12 s): questo effetto partiva da solo, senza
+    // guardare niente. `classifica` e' ignorata fra le fasi in corso: e' lei stessa in attesa_utente, cioe' sta per partire.
+    if (!faseLiberaOra("Auto-avvio classificazione", ["classifica"]).libera) return;
     classificaAutoRef.current = true;
     // Prima controlla se ci sono aziende da classificare
     fetchClassificaCount().then(n => {
@@ -4966,7 +5085,7 @@ function App() {
         } else { pushLog("warn",`⚠ Classificazione: ${j.status}`); }
       }).catch(e=>{ pushLog("error","✕ Errore avvio classificazione: "+e.message); });
     });
-  }, [fasi, sbSettings, getSbCreds, fetchClassificaCount, comando.alComando]);
+  }, [fasi, sbSettings, getSbCreds, fetchClassificaCount, comando.alComando, pausaTick]);
 
   // Stato della fase classifica isolato — evita che ogni cambio di fasi resetti il polling
   const classificaStato = React.useMemo(() => fasi.find(f => f.id === "classifica")?.stato, [fasi]);
@@ -5138,10 +5257,13 @@ function App() {
     if (["in_corso","completato","attesa_utente"].includes(companyFase?.stato)) return;
     const lsKey = `grizzly_company_fired_${runId}`;
     if (localStorage.getItem(lsKey)) return; // guard silenzioso — Phantom già avviato
+    // v7.8: la pausa di assestamento PRIMA di segnare il guard (cosi' l'effetto riparte da solo). 18/12: classifica completato 11:00:40 → `phantom_inviato_il`
+    // 11:00:42 (2 s): questo effetto non guardava niente. Anche la chiusura della classificazione, appena fatta da questa pagina, conta.
+    if (!faseLiberaOra("Auto-avvio Phantom (company page)").libera) return;
     localStorage.setItem(lsKey, '1');
     setFaseS("company", "in_corso", {iniziato: new Date().toISOString(), dettaglio: "Ricerca Company Page LinkedIn..."});
     fetchAzSenzaSito();
-  }, [fasi, runId, fetchAzSenzaSito]);
+  }, [fasi, runId, fetchAzSenzaSito, pausaTick]);
 
   // Ref per auto-scroll log
   const logSidebarRef = React.useRef(null);
@@ -5298,8 +5420,11 @@ function App() {
       const riga = await una(`${tabella}?select=id,${nome ? nome + "," : ""}${col}&${col}=not.is.null&${filtro}&order=${col}.asc&limit=1`);
       return riga === undefined ? undefined : (riga ? {nome: nome ? riga[nome] : (riga.id ? "#" + riga.id : null), dal: riga[col]} : null);
     };
-    const [vecchio, vClassif, vHs, vScraper, vFb, vEmail] = await Promise.all([
+    const [vecchio, nInviate, vClassif, vHs, vScraper, vFb, vEmail] = await Promise.all([
       maggiore(cPhantom) ? una(`companies?select=id,nome,phantom_inviato_il,phantom_esito_il&phantom_inviato_il=not.is.null&${PH_FILTRO}&order=phantom_inviato_il.asc&limit=1`) : Promise.resolve(null),
+      // 18/12/2026 (v7.8): UNA lettura numerica in piu', solo con la coda Phantom > 0: quante aziende sono state inviate e non hanno un esito. Serve a due cose:
+      // la soglia di abbandono della pagina (`abbandonoPhantomMs(n)` dipende dalla dimensione del lotto) e il numero di «N senza risposta» nel chip.
+      maggiore(cPhantom) ? conta(`companies?phantom_inviato_il=not.is.null&phantom_esito_il=is.null&${PH_FILTRO}&select=id&limit=1`) : Promise.resolve(null),
       maggiore(cClassif) ? piuVecchioDi("companies", "aggiornato_il", "stato=in.(nuovo,sito_updated)&settore=is.null&sito_web=neq.", "nome") : Promise.resolve(null),
       maggiore(cHs) ? piuVecchioDi("companies", "aggiornato_il", "stato=in.(linkedin_upd,settore_aggiornato,linkedin_ko)", "nome") : Promise.resolve(null),
       maggiore(qc && qc.codaScraper) ? piuVecchioDi("companies", "scraper_coda_il", "scraper_coda_il=not.is.null", "nome") : Promise.resolve(null),
@@ -5333,7 +5458,7 @@ function App() {
       // riga d'ingresso non letta (undefined) = non si sa da quando: «in coda», mai silenzio
       const inCoda = vecchi[def.chiave];
       const v = statoFase({fase:def.chiave, coda, ultimaAttivita: l.ultima || null, adesso, alComando,
-        piuVecchioInCorso: def.chiave === "phantom" ? piuVecchio : null, piuVecchioInCoda: inCoda || null,
+        piuVecchioInCorso: def.chiave === "phantom" ? piuVecchio : null, inviateSenzaEsito: def.chiave === "phantom" ? nInviate : null, piuVecchioInCoda: inCoda || null,
         inPausa: pausaTuttoRef.current || classifPausaRef.current, occupataDaAltro});
       return {chiave:def.chiave, nome:def.nome, coda, ultima: l.ultima || null, misura:def.misura, ...v};
     });
@@ -5691,8 +5816,17 @@ function App() {
     return [voce, ...p].sort((a,b) => (b.ts || "").localeCompare(a.ts || ""));
   });
   const showToast = (msg,color=C.green) => { setToast({msg,color}); setTimeout(()=>setToast(null),3000); };
-  const setFaseS  = (id,stato,extra={}) => setFasi(p=>p.map(f=>f.id===id?{...f,stato,...extra}:f));
+  // v7.8: ogni chiusura (completato/errore) fatta da QUESTA pagina si ricorda con l'ora locale: la pausa di assestamento (`faseLibera`) non puo' aspettare che il server
+  // venga riletto. Si registra solo il passaggio verso la chiusura (non ogni riscrittura dello stesso stato).
+  const setFaseS  = (id,stato,extra={}) => {
+    if ((stato === "completato" || stato === "errore") && FASI_DELLA_PIPELINE.includes(id)) {
+      const prima = (fasiRef.current || []).find(f => f.id === id);
+      if (!prima || prima.stato !== stato) chiusureLocaliRef.current = {...chiusureLocaliRef.current, [id]: Date.now()};
+    }
+    setFasi(p=>p.map(f=>f.id===id?{...f,stato,...extra}:f));
+  };
   const setLoad   = (k,v) => setLoading(p=>({...p,[k]:v}));
+
   const forceRefresh = useCallback(() => { fetchSheetStatus(); fetchCounters(); if(runAttivo&&sbReady) fetchQueueCounts(); }, [fetchSheetStatus, fetchCounters, fetchQueueCounts, runAttivo, sbReady]);
 
   // Persisti stato run su localStorage
@@ -7882,8 +8016,8 @@ function App() {
     });
     const motiviTesto = esito.motivi.map(m => `${m.n} ${m.motivo}`).join(" · ");
     if (!esito.scraper.length && !esito.facebook.length) {
-      showToast(`⚠ Nessuna delle ${righe.length} aziende e' pronta`);
       pushLog("warn", `🔎 Cerca persone: nessuna pronta su ${righe.length} — saltate: ${motiviTesto}`);
+      setAvvisoCarica(riepilogoNessunaPronta(esito, daSelezione ? `Sulle ${righe.length} aziende selezionate.` : `Nessuna selezione: sulle ${righe.length} aziende in vista.`));   // modale informativo gia' esistente (v7.6), non una customConfirm
       return;
     }
     const ambito = daSelezione ? `Sulle ${righe.length} aziende selezionate.` : `Nessuna selezione: sulle ${righe.length} aziende in vista.`;
@@ -9422,7 +9556,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.7</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.8</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -9812,9 +9946,10 @@ function App() {
                 dei doppioni e prima di scrivere. */}
             {avvisoCarica&&(
               <div style={{position:"fixed",inset:0,zIndex:70,background:"rgba(2,6,12,0.78)",display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
-                <div style={{background:"#0d1117",border:"1px solid rgba(239,68,68,0.5)",borderRadius:8,maxWidth:520,padding:"18px 22px"}}>
-                  <div style={{fontSize:14,fontWeight:700,color:"#fca5a5",marginBottom:10}}>⛔ Non carico</div>
-                  <div style={{fontSize:13,color:C.text,lineHeight:1.5,marginBottom:16,whiteSpace:"pre-wrap"}}>{avvisoCarica}</div>
+                {/* v7.8: `avvisoCarica` e' una stringa («Non carico», rosso) oppure {titolo, testo} (informativo, neutro: «Cerca persone» con zero pronte) */}
+                <div style={{background:"#0d1117",border:typeof avvisoCarica==="string"?"1px solid rgba(239,68,68,0.5)":`1px solid ${C.border}`,borderRadius:8,maxWidth:520,padding:"18px 22px"}}>
+                  <div style={{fontSize:14,fontWeight:700,color:typeof avvisoCarica==="string"?"#fca5a5":C.textHi,marginBottom:10}}>{typeof avvisoCarica==="string"?"⛔ Non carico":avvisoCarica.titolo}</div>
+                  <div style={{fontSize:13,color:C.text,lineHeight:1.5,marginBottom:16,whiteSpace:"pre-wrap"}}>{typeof avvisoCarica==="string"?avvisoCarica:avvisoCarica.testo}</div>
                   <button onClick={()=>setAvvisoCarica(null)} style={{...BTN.base,...BTN.grigioOn}}>Ho capito</button>
                 </div>
               </div>
