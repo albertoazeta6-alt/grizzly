@@ -580,7 +580,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "7.11";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "7.12";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1827,13 +1827,33 @@ const pausaAssestamentoDa = (v, adesso) => {
   if (!v || v.tipo !== "assestamento" || typeof v.attesaMs !== "number" || v.attesaMs <= 0) return null;
   return {fasi: [...new Set((v.appena || []).map(x => x.fase))], fino: adesso + v.attesaMs};
 };
+// ATTESA DA GUARDARE (21/12/2026, v7.12). Alberto ha messo il sito a Mam Forni (7891) da Da guardare › Siti mancanti: classificazione chiusa alle 10:03:21 UTC, dopo 4 minuti
+// Phantom non era partito e «Grizzly sta…» diceva «Fermo: niente in corso». Causa: `fetchCounters` non lancia NIENTE da solo mentre l'utente e' in Da guardare (regola voluta,
+// resta) e il difetto era che la regola era MUTA. Ora la frase dice cosa aspetta. `attese` = [{nome, n, esempi:[nomi], qual:"classificat"?}]; PURA: niente React, niente rete.
+// Nomi al massimo 2, poi «e altre N». Due attese con lo stesso nome (HubSpot post-Phantom e linkedin_upd) si fondono in una.
+const testoAttesaDaGuardare = (attese) => {
+  const per = new Map();
+  (attese || []).filter(x => x && x.nome && x.n > 0).forEach(x => {
+    const g = per.get(x.nome) || {nome: x.nome, n: 0, esempi: [], qual: x.qual};
+    g.n += x.n;
+    (x.esempi || []).filter(Boolean).forEach(e => { if (!g.esempi.includes(e)) g.esempi.push(e); });
+    per.set(x.nome, g);
+  });
+  const pezzi = [...per.values()].map(g => {
+    const mostrati = g.esempi.slice(0, 2), resto = g.n - mostrati.length;
+    const nomi = !mostrati.length ? "" : resto > 0 ? `${mostrati.join(", ")} e altre ${resto}` : mostrati.join(" e ");
+    return `${g.nome} (${g.n} ${g.n === 1 ? "azienda" : "aziende"}${g.qual ? ` ${g.qual}${g.n === 1 ? "a" : "e"}` : ""}${nomi ? `: ${nomi}` : ""})`;
+  });
+  if (!pezzi.length) return null;
+  return `⏸ In attesa che tu esca da Da guardare: ${pezzi.join(" · ")} · poi ${pezzi.length === 1 ? "parte da solo" : "partono da soli"}`;
+};
 // ── PAUSA IN FRASE: FINE
 // 3/12 sera, Alberto: «ho fatto queste operazioni ma in ADESSO risultava
 // sempre "niente in corso"». ✉ Cerca info, la ricerca email delle persone,
 // l'invio a HubSpot + Lemlist e il referto lavoravano FUORI dalle schede e
 // dall'icebreaker: la riga non li vedeva. Ora ogni lavoro lungo si annuncia in
 // `attivita` (un elenco di frasi) e la riga le dice tutte, insieme alle fasi.
-const fraseAdesso = ({fasi, icebreaker, inPausa, attivita, assestamento = null}) => {
+const fraseAdesso = ({fasi, icebreaker, inPausa, attivita, assestamento = null, attesaDaGuardare = null}) => {
   const pezzi = [];
   if (icebreaker) {
     const pos = icebreaker.totale ? ` ${icebreaker.fatti||0}/${icebreaker.totale}` : "";
@@ -1844,6 +1864,9 @@ const fraseAdesso = ({fasi, icebreaker, inPausa, attivita, assestamento = null})
   (attivita || []).filter(Boolean).forEach(t => pezzi.push(t));
   if (pezzi.length) return {lavora:true, testo: pezzi.join("  ·  ")};
   if (inPausa) return {lavora:false, testo:"⏸ In pausa: niente parte da solo finché non premi Riprendi"};
+  // v7.12: l'utente e' in Da guardare e un lancio automatico lo aspetta: dipende da Alberto, quindi vince sulla pausa di assestamento (mai sul lavoro vero ne' sul ⏸)
+  const testoAttesa = testoAttesaDaGuardare(attesaDaGuardare);
+  if (testoAttesa) return {lavora:false, testo:testoAttesa, attesaDaGuardare};
   // v7.10: nessun lavoro ma una fase chiusa da meno di 90 s: si dice che si aspetta (ha la precedenza su «Fermo», mai sul lavoro vero ne' sul ⏸)
   if (assestamento && (assestamento.fasi || []).length) return {lavora:false, testo:testoPausaAssestamento(assestamento.fasi, assestamento.residuoSec), assestamento};
   return {lavora:false, testo:"Fermo: niente in corso"};
@@ -3214,6 +3237,8 @@ function App() {
   // v7.10: la pausa di assestamento per la frase «Grizzly sta…»: {fasi, fino} o null. Si ricalcola SOLO dove i dati gia' in memoria cambiano (giro di fetchCounters, chiusura locale in
   // `setFaseS`): nessuna lettura nuova, nessun timer che chiede dati. Lo stato cambia solo se cambia davvero (stesse fasi, scadenza entro 2 s), per non rifare il render di App ogni 10 s.
   const [pausaAss, setPausaAss] = useState(null);
+  // v7.12 (21/12/2026): cosa aspetta che Alberto esca da Da guardare (vedi `testoAttesaDaGuardare`). null = niente in attesa. Scritto solo da fetchCounters, solo se cambia.
+  const [attesaDaGuardare, setAttesaDaGuardare] = useState(null);
   const ricalcolaPausaAss = (righe, ignoraInCorso = []) => {
     const ora = Date.now();
     const c = pipelineServerRef.current;
@@ -4329,6 +4354,34 @@ function App() {
           }
         }
       }
+      // ── ATTESA DA GUARDARE: INIZIO
+      // 21/12/2026 (v7.12): la regola «nessun lancio automatico mentre sei in Da guardare» resta, ma non deve essere muta (caso Mam Forni, 4 minuti di «Fermo»). Qui, con i dati GIA'
+      // letti in questo giro (nessuna richiesta nuova), si ricostruisce cosa PARTIREBBE se `utenteSuCode` fosse falso: contano solo i casi in cui le ALTRE condizioni di ciascun
+      // ramo sono vere (le copie sotto seguono i rami sopra). Il lucchetto si legge dal ref: `alComandoPer` scrive nel log e qui non deve. Se non sei al comando non si scrive niente:
+      // li' decide l'altra pagina.
+      {
+        let attese = null;
+        if (utenteSuCode && alComandoRef.current === true) {
+          attese = [];
+          // classificatore automatico (ramo «Auto-avvio classificatore»)
+          if (nuovo > 0 && !classifPausaRef.current && settingsPronteRef.current && !autoNuovoFiringRef.current && !runInitializingRef.current && !pipelineInCorso)
+            attese.push({nome: "Classificatore", n: nuovo, esempi: []});
+          // Phantom (ramo «Auto-avvio Phantom»)
+          if (!autoPhantomFiringRef.current && !pipelineInCorso && !useEffectGestiraPhantom && !runInitializingRef.current) {
+            const candidate = classificataRows.filter(r => !phantomAbbandonateRef.current.has(r.id));
+            if (candidate.length > 0) attese.push({nome: "Phantom", n: candidate.length, esempi: candidate.map(r => r.nome), qual: "classificat"});
+          }
+          // sync HubSpot post-Phantom (ramo «Sync HubSpot post-Phantom»)
+          if (pendingPhantomHubspotRef.current.length > 0 && MAKE.hubspot)
+            attese.push({nome: "aggiornamento HubSpot", n: pendingPhantomHubspotRef.current.length, esempi: []});
+          // sync delle linkedin_upd (ramo «Sync HubSpot URL ambigue»)
+          if (!hubspotLinkedinUpdFiringRef.current && MAKE.hubspot && liUpdRows.length > 0 && !pipelineInCorso && !phantomOra)
+            attese.push({nome: "aggiornamento HubSpot", n: liUpdRows.length, esempi: liUpdRows.map(r => r.nome)});
+          if (!attese.length) attese = null;
+        }
+        setAttesaDaGuardare(prev => JSON.stringify(prev) === JSON.stringify(attese) ? prev : attese);
+      }
+      // ── ATTESA DA GUARDARE: FINE
     } catch(e) {}
     finally { fetchCountersRunningRef.current = false; }
 
@@ -9629,7 +9682,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.11</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v7.12</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -9779,6 +9832,7 @@ function App() {
         });
         const residuoAss = pausaAss ? Math.ceil((pausaAss.fino - Date.now()) / 1000) : 0;
         const a = fraseAdesso({fasi, icebreaker:icebreakerRun, inPausa:pausaTutto,
+          attesaDaGuardare,
           assestamento: residuoAss > 0 ? {fasi: pausaAss.fasi, residuoSec: residuoAss} : null,
           attivita:[...Object.values(attivita), refertoInCorso ? "📋 Referto: controllo in corso" : null]});
         // Clic su «Riserva»: Aziende col filtro «Pronte per ...» gia' esistente. Fa quello che fanno i due bottoni del filtro
