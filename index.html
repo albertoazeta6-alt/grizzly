@@ -608,7 +608,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "8.2";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "8.3";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1997,20 +1997,23 @@ const ContoAllaRovescia = React.memo(({fino, fasi, onFine}) => {
 // che ha in memoria e lei dice cosa si puo' contare. TRE ESITI, non due: `null` = non posso contare (dato non letto, o letto solo
 // in parte), `0` = ho contato e non c'e' niente. Un risultato parziale non deve sembrare completo: il 17/12 le righe delle
 // persone in memoria sono quelle della sola run corrente, e «Persone da guardare 0» sarebbe stato una bugia.
-//   coda     {codaScraper, facebookDaDecidere, prontiMaiInviati}  conteggi dal server (numero | null se la lettura e' fallita)
+//   coda     {codaScraper, facebookDaDecidere, prontiMaiInviati, codaScraperIds}  conteggi dal server (numero | null se la lettura e' fallita);
+//            codaScraperIds = Set degli id in coda Scraper (Set vuoto = coda vuota, non-Set/null = lettura fallita)
 //   aziende  {rows, completa, contattiCaricati, prontaScraper, prontaFacebook}  completa = la lista e' l'archivio INTERO (vista «Tutte»)
 //   persone  {rows, tutte, caricando, daGuardare}  tutte = la vista contatti e' «tutto il database»
 //   referto  esito dell'ultimo referto completo di questa sessione, null/undefined se non e' mai girato
 //   altro    {siti, urlAmbigue, profili, classif, facebook}  tutte le code di «Da guardare» (da v7.4 anche il cassetto Facebook)
-// Riserva Facebook = pronte per Facebook NON ancora in coda (`facebook_coda_il`). Riserva Scraper = pronte per lo Scraper: il timbro
-// `scraper_coda_il` non e' fra le colonne in memoria (non si aggiunge una lettura per questo), quindi comprende anche quelle gia' in coda.
+// Riserva Facebook = pronte per Facebook NON ancora in coda (`facebook_coda_il`, colonna in memoria). Riserva Scraper = pronte per lo Scraper
+// E non in `coda.codaScraperIds`: `scraper_coda_il` non e' fra le colonne in memoria, quindi gli id in coda li legge `fetchQueueCounts`.
+// Fino al 21/12/2026 (v8.2) la Riserva Scraper comprendeva anche le gia' in coda: Alberto vedeva «9 pronte Scraper» e «9 Coda Scraper», le stesse
+// 9 aziende contate due volte. Se gli id in coda non sono un Set (lettura fallita) la Riserva Scraper e' null; Facebook non dipende da quella lettura.
 const numeriBarra = ({coda = {}, aziende = {}, persone = {}, referto, altro = {}}) => {
   const num = v => (typeof v === "number" && !isNaN(v)) ? v : null;
   const righeAz = Array.isArray(aziende.rows) ? aziende.rows : null;
   const riservaPossibile = !!righeAz && !!aziende.completa && !!aziende.contattiCaricati
     && typeof aziende.prontaScraper === "function" && typeof aziende.prontaFacebook === "function";
   const riserva = {
-    scraper:  riservaPossibile ? righeAz.filter(az => aziende.prontaScraper(az)).length : null,
+    scraper:  (riservaPossibile && coda.codaScraperIds instanceof Set) ? righeAz.filter(az => aziende.prontaScraper(az) && !coda.codaScraperIds.has(az.id)).length : null,
     facebook: riservaPossibile ? righeAz.filter(az => aziende.prontaFacebook(az) && !az.facebook_coda_il).length : null,
   };
   const righePers = Array.isArray(persone.rows) ? persone.rows : null;
@@ -2795,7 +2798,7 @@ function App() {
   const [plancia, setPlancia] = useState({letta:false, righe:[], vistoIl:0});
   const queueCountsRef = React.useRef(null);    // la coda Scraper la legge gia' fetchQueueCounts: la plancia la riusa, non la rilegge
   const giroPlanciaRef = React.useRef(null);
-  const [queueCounts, setQueueCounts] = useState({siti:null, urlAmbigue:null, contatti:null, bassaConf:null, mediaConf:null, classifDaRevedere:null, classifMaiVerif:null, codaScraper:null, prontiMaiInviati:null, facebookDaDecidere:null, loaded:false});
+  const [queueCounts, setQueueCounts] = useState({siti:null, urlAmbigue:null, contatti:null, bassaConf:null, mediaConf:null, classifDaRevedere:null, classifMaiVerif:null, codaScraper:null, prontiMaiInviati:null, facebookDaDecidere:null, codaScraperIds:null, loaded:false});
   const [codeSitoEdit, setCodeSitoEdit] = useState({}); // {company_id: url_string}
   const [sitoPreview, setSitoPreview] = useState(null); // company id con preview aperta
   const [codeUrlEdit, setCodeUrlEdit] = useState({});   // {company_id: linkedin_url}
@@ -4837,7 +4840,25 @@ function App() {
       try { const r = await fetch(`${url}/rest/v1/${endpoint}`,{headers:h}); const cr = r.headers.get("content-range")||"0/0"; return parseInt(cr.split("/")[1]||"0"); }
       catch { return null; }
     };
-    const [siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere] = await Promise.all([
+    // 21/12/2026 (v8.3) — gli ID in coda Scraper, per la «Riserva» della barra. Il 21/12 Alberto vedeva «9 pronte Scraper» e «9 Coda Scraper»: le
+    // stesse 9 aziende contate due volte (la Riserva comprendeva anche quelle gia' in coda, perche' `scraper_coda_il` non e' fra le colonne in
+    // memoria). La coda e' di solito zero o poche decine di id, quindi la lettura pesa poco; nessun timer nuovo: la funzione gira quando girava gia'.
+    // TRE ESITI: `null` = non ho potuto leggere (una pagina qualsiasi fallita), Set vuoto = coda vuota. Stessa paginazione di `cercaPersone`.
+    const leggiIdCodaScraper = async () => {
+      try {
+        const ids = new Set();
+        for (let off = 0;; off += 1000) {
+          const r = await fetch(`${url}/rest/v1/companies?select=id&scraper_coda_il=not.is.null&order=id.asc&limit=1000&offset=${off}`,
+            {headers:{apikey:key, Authorization:`Bearer ${sbBearer()}`}});
+          if (!r.ok) return null;
+          const b = await r.json();
+          b.forEach(x => ids.add(x.id));
+          if (b.length < 1000) break;
+        }
+        return ids;
+      } catch { return null; }
+    };
+    const [siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere, codaScraperIds] = await Promise.all([
       cnt("companies?stato=eq.sito_mancante&select=id&limit=1"),
       cnt("companies?stato=eq.url_ambigua&select=id&limit=1"),
       Promise.resolve(0),
@@ -4892,8 +4913,9 @@ function App() {
       // giro automatico (`facebook_proposta`) e l'azienda e' ancora in coda (`facebook_coda_il`) = aspetta una decisione.
       // Misurato il 17/12: 3 (tutte «da_confermare»). Un numero solo, come gli altri: nessuna tabella, nessun timer in piu'.
       cnt("companies?facebook_coda_il=not.is.null&facebook_proposta=not.is.null&select=id&limit=1"),
+      leggiIdCodaScraper(),
     ]);
-    setQueueCounts({siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere, loaded:true});
+    setQueueCounts({siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere, codaScraperIds, loaded:true});
   }, []);
 
   // carica contatori quando il run è attivo
@@ -10019,7 +10041,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.2</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.3</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -10150,7 +10172,7 @@ function App() {
           oltre al solo conteggio «Facebook da decidere» in fetchQueueCounts, nessun timer in piu'. */}
       {(()=>{
         const b = numeriBarra({
-          coda: {codaScraper: queueCounts.codaScraper, facebookDaDecidere: queueCounts.facebookDaDecidere, prontiMaiInviati: queueCounts.prontiMaiInviati},
+          coda: {codaScraper: queueCounts.codaScraper, facebookDaDecidere: queueCounts.facebookDaDecidere, prontiMaiInviati: queueCounts.prontiMaiInviati, codaScraperIds: queueCounts.codaScraperIds},
           // la lista aziende e' l'archivio intero solo con la vista «Tutte» e a lettura finita; la regola «contatti nostri»
           // (nostriContattiRef) si carica dopo la lista: finche' e' vuota «pronta per Facebook» sarebbe sovrastimata.
           aziende: {rows: importDati.rows, completa: importTutteRun && lottoFiltro === "tutti" && importDati.open && !importDati.loading,
@@ -10233,12 +10255,12 @@ function App() {
               <div style={{display:"flex",gap:8,alignItems:"stretch",flexWrap:"wrap"}}>
                 <div style={{border:`1px solid ${C.border}`,borderRadius:6,padding:"4px 5px 5px",background:C.surface,display:"flex",flexDirection:"column",gap:1,flex:"0 1 150px"}}>
                   <div style={{fontSize:9,color:C.muted,textTransform:"uppercase",letterSpacing:".06em",paddingLeft:3}}>Riserva</div>
-                  {riga("scraper","pronte Scraper",b.riserva.scraper, b.riserva.scraper===null ? nonContabile
-                    : "Aziende pronte per lo Scraper (regola «Pronte per lo Scraper»), comprese quelle gia' in coda: il timbro della coda non e' fra i dati in memoria. Clic: scheda Aziende col filtro.")}
+                  {riga("scraper","pronte Scraper",b.riserva.scraper, b.riserva.scraper===null ? (queueCounts.codaScraperIds instanceof Set ? nonContabile : "Non ho potuto leggere la coda dello Scraper: senza non so quali pronte sono gia' in coda. Premi ⟳ Aggiorna.")
+                    : "Aziende pronte per lo Scraper (regola «Pronte per lo Scraper») non ancora in coda Scraper. Clic: scheda Aziende col filtro.")}
                   {riga("facebook","pronte Facebook",b.riserva.facebook, b.riserva.facebook===null ? nonContabile
                     : "Aziende pronte per Facebook (regola «Pronte per Facebook») non ancora in coda Facebook. Clic: scheda Aziende col filtro.")}
                 </div>
-                {gruppo("trovare", [
+                {gruppo("In lavorazione", [
                   casella("scraper", {v:b.codaScraper, l:"Coda Scraper", col:"#fdba74",
                     tip:"Aziende nella coda dello Scraper, non ancora lavorate. Lo Scraper azzera il timbro man mano: il numero scende da solo. Si lavora nello Scraper (estensione)."}),
                   casella("facebook", {v:b.facebook, l:"Facebook da decidere", col:C.yellow,
