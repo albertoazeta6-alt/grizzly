@@ -608,7 +608,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "8.1";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "8.2";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1719,6 +1719,75 @@ const daCercareInfo = az => {
   return true;
 };
 
+// ── REFERTO, TASTI DI REGOLA: INIZIO (regole pure, v8.2) ──────────────────
+// L'indirizzo di un record HubSpot: e' solo un indirizzo, nessuna chiamata. Il portale 145447510 e' misurato dal connettore il 21/12/2026.
+// Solo cifre: un id che non lo e' non fa un link (tre esiti: niente id = niente link, non un link rotto).
+const hubspotUrl = (tipo, id) => /^\d+$/.test(String(id || ""))
+  ? `https://app.hubspot.com/contacts/145447510/record/${tipo === "azienda" ? "0-2" : "0-1"}/${id}` : null;
+
+// L'email raccolta di un'azienda e' di una PERSONA, di un altro dominio, o una casella vera? — 21/12/2026.
+// Misurato da Claude sull'archivio del 21/12 (3.220 aziende con `email_generica`):
+//   · il criterio «nome.cognome» da solo prendeva come persone `info.marioff@`, `commerciale.clima@`, `poli.impianti@`: un punto nella
+//     parte locale non fa un cognome. Per questo si guarda SOLO il cognome (almeno 4 lettere) di una persona gia' nota di QUELL'azienda:
+//     `i.paolucci@eurogruitaly.it` contiene «paolucci», cognome di Igor Yury Paolucci di EUROGRU AMICI (10073);
+//   · il dominio diverso dal sito riguarda 264 email su 3.220, e molte sono aziende con DUE domini veri (sito commerciale e posta):
+//     da solo NON decide, avvisa («guarda prima») e lascia scegliere ad Alberto fra «Svuota» e «Cerca info».
+// Ritorna `{tipo:"persona", chi}` · `{tipo:"dominio", dominioEmail, dominioSito}` · `null` (casella da trattare come sempre).
+const soloLettere = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z]/g, "");
+function motivoEmailRaccolta(az) {
+  const mail = String((az && az.email_generica) || "").trim().toLowerCase();
+  if (!mail.includes("@")) return null;
+  const locale = soloLettere(mail.split("@")[0]);
+  for (const c of (az.contacts || [])) {
+    if (c.tipo !== "persona") continue;
+    const cognome = soloLettere(c.cognome);
+    if (cognome.length >= 4 && locale.includes(cognome)) return {tipo: "persona", chi: c.nome_completo || c.cognome};
+  }
+  const dominioEmail = dominioDiSito(mail.split("@").pop());
+  const dominioSito = dominioDiSito(az.sito_web);
+  if (!dominioSito || !dominioEmail) return null;
+  if (DOMINI_CASELLA_GRATUITA.has(dominioEmail.split(".")[0])) return null;
+  if (dominioEmail !== dominioSito) return {tipo: "dominio", dominioEmail, dominioSito};
+  return null;
+}
+
+// Chiede all'agente i contatti che HubSpot ha oggi su queste aziende (`POST /hubspot/contatti-aziende`, max 200 id per chiamata).
+// Ritorna una Map hubspot_id → {letta, trovata, contatti, motivo}. REGOLA: «non letto» non e' mai «zero contatti» — `letta:false` con
+// il motivo per: risposta non 200 (401 = login mancante, 502/503 = HubSpot non raggiunto), id in `non_letti`, `troncato:true`, id
+// assente dalla risposta, errore di rete. Chi chiama NON scrive niente per quell'azienda.
+async function leggiContattiHubspot(base, token, ids) {
+  const perId = new Map();
+  const tutti = [...new Set((ids || []).map(String).filter(i => /^\d+$/.test(i)))];
+  for (let i = 0; i < tutti.length; i += 200) {
+    const parte = tutti.slice(i, i + 200);
+    const nonLetta = motivo => parte.forEach(id => { if (!perId.has(id)) perId.set(id, {letta: false, trovata: null, contatti: [], motivo}); });
+    try {
+      const r = await fetch(`${base}/hubspot/contatti-aziende`, {
+        method: "POST", headers: {"Content-Type": "application/json", Authorization: `Bearer ${token}`},
+        body: JSON.stringify({hubspot_ids: parte}),
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        nonLetta(r.status === 401 ? "login mancante (401)" : `l'agente ha risposto ${r.status}${j && j.motivo ? ": " + j.motivo : ""}`);
+        continue;
+      }
+      const j = await r.json();
+      (j.non_letti || []).forEach(n => perId.set(String(n.hubspot_id), {letta: false, trovata: null, contatti: [], motivo: n.motivo || "HubSpot non ha risposto"}));
+      (j.aziende || []).forEach(a => {
+        const id = String(a.hubspot_id);
+        if (perId.has(id)) return;
+        if (a.troncato) perId.set(id, {letta: false, trovata: !!a.trovata, contatti: [], motivo: "elenco contatti troncato (troppi contatti per una lettura)"});
+        else perId.set(id, {letta: true, trovata: !!a.trovata, contatti: a.contatti || [], motivo: null});
+      });
+      nonLetta("l'agente non l'ha restituita");
+    } catch (e) {
+      nonLetta(`agente non raggiungibile (${e.message})`);
+    }
+  }
+  return perId;
+}
+// ── REFERTO, TASTI DI REGOLA: FINE (regole pure)
+
 // LA PIPELINE E' OCCUPATA? — 3/12/2026.
 // Alle 11:28:47 del 3/12, finito Phantom su MAC PORT, nello stesso secondo
 // sono partiti il sync HubSpot «da Code» (post-Phantom) e l'auto-avvio del
@@ -2209,12 +2278,26 @@ const TabellaPlancia = ({plancia}) => {
 //   4. `enrichment_richiesto`           -> ricerca. E' la coda che l'agente lavora (`/email-persona`). Un contatto in coda CON un'email
 //                                          gia' scritta sarebbe «pronto» per la regola del server: caso mai visto (agente scrive email e
 //                                          stato insieme), ma se capitasse la barra «Pronti» (server) e questo passo differirebbero di quelli.
-//   5. «pronto» (`contattoPronto`)       -> pronti. SPECCHIO in JS di `CONTATTI_PRONTI` (la stringa PostgREST con cui il server conta e
-//                                          con cui parte «manda tutti»): NON e' una seconda definizione, e' la stessa riscritta riga per
-//                                          riga; `test_passi_persone.js` la confronta con la stringa. Una `trovato` con un'email vera e'
-//                                          pronta per la regola e qui resta pronta.
-//   6. trovato · email_non_trovata       -> cercare (stati di `CODA_EMAIL_DA`).
-//   7. tutto il resto                    -> fermi: ha finito la ricerca senza essere pronto (`email_trovata` con l'email vuota) o uno
+//   5. «pronto» (`contattoPronto`) ma l'AZIENDA non ha `hubspot_id` (`aziendaSenzaHubspotId`)  -> azienda («Aspettano l'azienda»,
+//                                          cassetto a parte come Fermi). 21/12/2026, misurato su Supabase: «Pronti» contava 26 contatti e 24
+//                                          avevano l'azienda senza `companies.hubspot_id` (aziende ferme in url_ambigua 14, attesa_revisione 9,
+//                                          sito_mancante 1: quasi tutte caselle «Info» trovate PRIMA che l'azienda passasse da classificatore e
+//                                          scenario 2). Lo scenario 3 cerca l'azienda su HubSpot per id e con l'id nullo risponde 400, quindi
+//                                          l'invio li scarta (blocco «SENZA hubspot_id» di `avviaLemlist`): la tabella diceva «pronto» a chi non
+//                                          poteva partire. Decisione di Alberto: cassetto a parte, cosi' non si crea confusione e non si perde
+//                                          niente. NESSUN timbro e NESSUNO stato nuovo (uno stato nuovo costa cinque posti, qui basta una regola
+//                                          sul dato che c'e' gia'): quando l'azienda riceve l'id il contatto passa DA SOLO in «pronti».
+//                                          TRE ESITI: se l'azienda del contatto non e' in memoria (`companies` senza la chiave `hubspot_id`,
+//                                          la lettura non l'ha portata) NON posso controllare e il contatto resta «pronti» com'era (assenza di
+//                                          prova non e' prova di assenza; l'invio lo protegge comunque). `company_id` nullo = nessuna azienda =
+//                                          non puo' partire = azienda. `hubspot_id` valorizzato = pronti.
+//   6. «pronto» (`contattoPronto`)       -> pronti. SPECCHIO in JS delle prime TRE clausole di `CONTATTI_PRONTI` (la stringa PostgREST con cui
+//                                          il server conta e con cui parte «manda tutti»): NON e' una seconda definizione, e' la stessa
+//                                          riscritta riga per riga; `test_passi_persone.js` la confronta con la stringa. La quarta clausola
+//                                          (l'azienda con id HubSpot) e' lo specchio `aziendaSenzaHubspotId`, qui sopra al punto 5. Una
+//                                          `trovato` con un'email vera e' pronta per la regola e qui resta pronta.
+//   7. trovato · email_non_trovata       -> cercare (stati di `CODA_EMAIL_DA`).
+//   8. tutto il resto                    -> fermi: ha finito la ricerca senza essere pronto (`email_trovata` con l'email vuota) o uno
 //                                          stato che non conosco.
 // `email_non_trovata`: per la regola dei pronti e' pronto (l'invio lo manda comunque, senza email: campagna LinkedIn / Info aziendale),
 // quindi sta in «pronti» e non in «cercare»; arriverebbe a «cercare» solo se la regola non lo prendesse, cioe' mai (se e' `gia_su_hubspot`
@@ -2230,6 +2313,28 @@ const PASSI_PERSONE = [
   {k:"inviati",  nome:"Inviati",          riga:"su HubSpot + Lemlist",     col:"#a78bfa"},
 ];
 const PASSO_FERMI = {k:"fermi", nome:"Fermi", riga:"scartati · invio fallito · già su HubSpot", col:"#94a3b8"};
+// Cassetto a parte come Fermi (21/12/2026): chi e' pronto ma l'azienda non e' ancora su HubSpot. Non e' un passo del lavoro di Alberto: non c'e' niente da fare, aspetta.
+const PASSO_AZIENDA = {k:"azienda", nome:"Aspettano l'azienda", riga:"l'azienda non è ancora su HubSpot: partono da soli quando arriva", col:"#f59e0b"};
+// Specchio JS della quarta clausola di `CONTATTI_PRONTI` (`companies.hubspot_id=neq.`: ne' NULL ne' stringa vuota, come `email.neq.`; il blocco
+// «SENZA hubspot_id» di `avviaLemlist` taglia con `.trim()`, quindi anche gli spazi contano come «vuoto»).
+// TRE ESITI: true = l'azienda non ha l'id · false = ce l'ha · null = non posso controllare (azienda non in memoria).
+const aziendaSenzaHubspotId = (c) => {
+  if (!c) return null;
+  if (c.company_id === null) return true;                     // nessuna azienda: non puo' partire (`undefined` = la lettura non l'ha portato: non lo so)
+  const a = c.companies;
+  if (!a || typeof a !== "object" || a.hubspot_id === undefined) return null;
+  return String(a.hubspot_id ?? "").trim() === "";
+};
+// Dove e' ferma l'azienda di chi aspetta (21/12/2026): l'etichetta leggibile dello `stato` dell'azienda e la linguetta di Da guardare che la mostra, la STESSA
+// navigazione che gia' usano la barra e i pulsanti (`setCodeSubTab(...)` + `setTab("revisione")`): url_ambigua -> LinkedIn (`url_ambigui`), sito_mancante ->
+// Siti mancanti, attesa_revisione -> Classificazioni (la coda delle classificazioni legge proprio `stato.eq.attesa_revisione`). Stato non noto: si mostra
+// grezzo e SENZA clic (non invento navigazioni). Senza stato (azienda non in memoria) = null: niente etichetta.
+const AZIENDA_FERMA = {
+  url_ambigua:      {testo: "URL ambigua",      linguetta: "url_ambigui"},
+  attesa_revisione: {testo: "attesa revisione", linguetta: "classificazione"},
+  sito_mancante:    {testo: "sito mancante",    linguetta: "siti_mancanti"},
+};
+const etichettaAziendaFerma = (stato) => !stato ? null : (AZIENDA_FERMA[stato] || {testo: String(stato), linguetta: null});
 const contattoPronto = (c) => !!c
   && !["inviato", "scartato", "invio_errore"].includes(c.stato)          // stato=not.in.(inviato,scartato,invio_errore)
   && ((c.email ?? "") !== "" || c.stato === "email_non_trovata")         // or=(email.neq.,stato.eq.email_non_trovata)  (NULL non e' neq: resta fuori)
@@ -2240,7 +2345,7 @@ const passoPersona = (c, {daGuardare, pronto} = {}) => {
   if (st === "invio_errore" || st === "scartato" || c?.gia_su_hubspot_il) return "fermi";
   if (typeof daGuardare === "function" && daGuardare(c)) return "guardare";
   if (st === "enrichment_richiesto") return "ricerca";
-  if ((typeof pronto === "function" ? pronto : contattoPronto)(c)) return "pronti";
+  if ((typeof pronto === "function" ? pronto : contattoPronto)(c)) return aziendaSenzaHubspotId(c) === true ? "azienda" : "pronti";   // null = non misurato: resta pronti
   if (STATI_DA_CERCARE.includes(st)) return "cercare";
   return "fermi";
 };
@@ -2253,7 +2358,7 @@ const passoPersona = (c, {daGuardare, pronto} = {}) => {
 const selezioneCercaEmail = (righe, selezionati, passoDi) => {
   const conSelezione = !!selezionati && selezionati.size > 0;
   const base = conSelezione ? (righe || []).filter(r => selezionati.has(r.id)) : (righe || []);
-  const partono = [], saltati = {guardare:0, cercare:0, ricerca:0, pronti:0, inviati:0, fermi:0};
+  const partono = [], saltati = {guardare:0, cercare:0, ricerca:0, pronti:0, azienda:0, inviati:0, fermi:0};
   for (const r of base) {
     const p = passoDi(r);
     if (p === "cercare") partono.push(r.id);
@@ -2266,6 +2371,7 @@ const frasiSaltati = (saltati) => {
   if (s.guardare) f.push(`${s.guardare} saltat${s.guardare===1?"o":"i"}: ha${s.guardare===1?"":"nno"} il ⚠ — guarda${s.guardare===1?"lo":"li"} e timbra «Ho guardato»`);
   if (s.ricerca)  f.push(`${s.ricerca} già in ricerca`);
   if (s.pronti)   f.push(`${s.pronti} già pront${s.pronti===1?"o":"i"} (l'email c'è, o la ricerca è già passata)`);
+  if (s.azienda)  f.push(`${s.azienda} aspett${s.azienda===1?"a":"ano"} l'azienda su HubSpot`);
   if (s.inviati)  f.push(`${s.inviati} già inviat${s.inviati===1?"o":"i"}`);
   if (s.fermi)    f.push(`${s.fermi} fermi (scartati, invio fallito o già su HubSpot)`);
   return f;
@@ -3106,7 +3212,9 @@ function App() {
   const applicaFiltriContatti = rows => (rows||[]).filter(r => {
     if (passoFiltro !== "tutti") {
       const p = passoDi(r);
-      if (passoFiltro ? p !== passoFiltro : (p === "inviati" || p === "fermi")) return false;
+      // 21/12/2026: «Aspettano l'azienda» e' un cassetto a parte come Fermi: fuori dal lavoro aperto (non c'e' niente da fare finche' l'azienda non ha l'id
+      // HubSpot), ma contato sempre nella sua casella e raggiungibile con un clic (non si perde niente).
+      if (passoFiltro ? p !== passoFiltro : (p === "inviati" || p === "fermi" || p === "azienda")) return false;
     }
     return cercaInContatto(r, contattiSearch);
   });
@@ -3563,8 +3671,19 @@ function App() {
   // v36: Info Nicolis, Info Meggiolaro, Info Masini). Quel contatto non e'
   // «inviato», ma non e' nemmeno pronto: rimandarlo rifarebbe lo stesso giro
   // a vuoto. Esce di qui, e quindi dal contatore e da «manda tutti».
+  //
+  // `companies.hubspot_id=neq.` — 21/12/2026 (v8.2, cassetto «Aspettano
+  // l'azienda»). Lo scenario 3 cerca l'azienda su HubSpot per id: senza id
+  // l'invio scarta il contatto (blocco «SENZA hubspot_id» di avviaLemlist).
+  // Misurato il 21/12: 24 «pronti» su 26 avevano l'azienda senza id (ferme in
+  // url_ambigua, attesa_revisione, sito_mancante). Il contatore li contava e
+  // «manda tutti» li pescava per poi scartarli: un numero che non dice cosa
+  // fa il pulsante. La clausola filtra su un EMBED: chi la usa deve mettere
+  // `CONTATTI_PRONTI_SELECT` nella select (senza l'embed PostgREST da' errore).
+  // `!inner` lascia fuori anche chi non ha azienda: non puo' partire.
   const CONTATTI_PRONTI =
-    "stato=not.in.(inviato,scartato,invio_errore)&or=(email.neq.,stato.eq.email_non_trovata)&gia_su_hubspot_il=is.null";
+    "stato=not.in.(inviato,scartato,invio_errore)&or=(email.neq.,stato.eq.email_non_trovata)&gia_su_hubspot_il=is.null&companies.hubspot_id=neq.";
+  const CONTATTI_PRONTI_SELECT = "id,companies!inner(hubspot_id)";
   const caricaClassificazioni = async (url, h) => {
     const BATCH = 1000;
     let righe = [], offset = 0;
@@ -4768,7 +4887,7 @@ function App() {
       // La definizione e' `CONTATTI_PRONTI`, la STESSA che usa l'invio «manda
       // tutti i pronti»: vedi il commento sulla costante. Se cambia la regola,
       // cambia in un punto solo e i due numeri non possono divergere.
-      cnt(`contacts?${CONTATTI_PRONTI}&select=id&limit=1`),
+      cnt(`contacts?${CONTATTI_PRONTI}&select=${CONTATTI_PRONTI_SELECT}&limit=1`),
       // FACEBOOK DA DECIDERE — 17/12/2026 (v7.1, barra «Tocca a te»). Stessa regola dell'estensione: la proposta e' scritta dal
       // giro automatico (`facebook_proposta`) e l'azienda e' ancora in coda (`facebook_coda_il`) = aspetta una decisione.
       // Misurato il 17/12: 3 (tutte «da_confermare»). Un numero solo, come gli altri: nessuna tabella, nessun timer in piu'.
@@ -5952,7 +6071,7 @@ function App() {
     const blocco = [{ts, msg: titolo, azioni: azioniTesta, titolo: true, blocco: id, giro},
                     ...righe.map((r, j) => typeof r === "string"
                       ? {ts, msg: r, blocco: id, giro}
-                      : {ts, msg: r.msg, link: r.link || null, modificaNome: r.modificaNome || null, blocco: id, giro,
+                      : {ts, msg: r.msg, link: r.link || null, modificaNome: r.modificaNome || null, apri: r.apri || null, blocco: id, giro,
                          azioni: (r.azioni || []).map((a, k) => ({...a, id: `${id}·${j}·${k}`}))})];
     setAttenzioni(p => [...blocco, ...p].slice(0, 200));
   };
@@ -6950,7 +7069,7 @@ function App() {
     for (let i = 0; i < mancanti.length; i += 300) {   // l'URL ha un limite di lunghezza
       const parte = mancanti.slice(i, i + 300);
       const extra = await sbTutte(sbUrl, h,
-        `companies?id=in.(${parte.join(",")})&select=id,nome,settore,sito_web,fatturato,hubspot_id&order=id.asc`);
+        `companies?id=in.(${parte.join(",")})&select=id,nome,settore,sito_web,fatturato,hubspot_id,stato&order=id.asc`);
       for (const a of extra) reg.set(a.id, a);
     }
     return righe.map(r => {
@@ -6966,7 +7085,10 @@ function App() {
       return {...r, companies: {...(r.companies || {}),
                                 nome: a.nome, settore: a.settore,
                                 sito_web: a.sito_web, fatturato: a.fatturato,
-                                hubspot_id: a.hubspot_id}};
+                                hubspot_id: a.hubspot_id,
+                                // 21/12/2026: lo stato dell'azienda, da MOSTRARE accanto al nome nel cassetto «Aspettano l'azienda» (dove e' ferma). Dato da
+                                // mostrare, non su cui decidere: va bene dalla memoria (la lista aziende ha `stato`). La decisione resta `hubspot_id`.
+                                stato: a.stato}};
     });
   };
 
@@ -7251,12 +7373,26 @@ function App() {
       // registrati» — affermava una cosa che il referto non puo' sapere:
       // da Supabase si vede l'id mancante, non l'assenza su HubSpot.
       // Quello che si perde davvero e' la riconciliazione per id.
+      // 21/12/2026 (v8.2): chi ha `arretrato_accettato_il` non si elenca piu' (le PEC 4606 e 6759 restavano visibili solo per questo) e ogni
+      // riga ha il suo tasto ✓ «Arretrato accettato», come i controlli 6, 7 e 9. NON e' un timbro di verifica: dice «e' partito, lo so»,
+      // non «l'ho controllato su HubSpot».
       const senzaId = await sbTutte(url, h,
-        "contacts?stato=eq.inviato&hubspot_contact_id=is.null&select=id,email,companies(nome)");
+        "contacts?stato=eq.inviato&hubspot_contact_id=is.null&arretrato_accettato_il=is.null&select=id,email,company_id,nome_completo,companies(nome)");
       if (senzaId.length) {
         trovati++;
-        pushAttenzioneGruppo(`📋 ${senzaId.length} contatti risultano «inviato» ma senza id HubSpot: non si riconciliano piu' per id (da verificare per email, possono esistere su HubSpot lo stesso)`,
-          senzaId.slice(0,10).map(c => `   · ${c.companies?.nome||"?"} — ${c.email||"(senza email)"}`));
+        const mostrate3 = senzaId.slice(0,10);
+        pushAttenzioneGruppo(`📋 ${senzaId.length} contatti risultano «inviato» ma senza id HubSpot: sono già partiti ma HubSpot non li conosce per id: se li hai controllati, segnali come arretrato accettato`,
+          mostrate3.map(c => ({
+            msg: `   · ${c.companies?.nome||"?"} — ${c.email||"(senza email)"}`,
+            apri: (c.email || c.nome_completo) ? {tipo:"contatto", testo: c.email || c.nome_completo, hubspot: null} : null,
+            azioni: [{etichetta:"✓ Arretrato accettato", titoloTasto:"È già partito: lo so, non segnalarlo più", colonna:"arretrato_accettato_il",
+                      ids:[c.id], filtro:"&stato=eq.inviato", fatto:`${c.email||c.nome_completo||"contatto"}: arretrato accettato`}]})),
+          { etichetta: `✓ Arretrato accettato (${mostrate3.length})`,
+            colonna: "arretrato_accettato_il",
+            ids: mostrate3.map(c => c.id),
+            filtro: "&stato=eq.inviato",
+            domanda: `Segnare questi ${mostrate3.length} contatti come «arretrato accettato»?\n\nSono già partiti. NON vuol dire che sono stati verificati su HubSpot. Vale solo per le righe elencate qui sotto.`,
+            fatto: `${mostrate3.length} contatti: arretrato accettato, non si segnalano più` });
       }
 
       // 5 · email raccolta che non e' mai diventata un contatto Info
@@ -7294,24 +7430,44 @@ function App() {
       // La frase vecchia («se si rilancia la conversione, quei contatti
       // ritornano») e' stata tolta: diceva una cosa vera solo per i contatti
       // cancellati a mano, ed era letta come un avvertimento su tutti.
+      // 21/12/2026 (v8.2): il referto dice anche COSA FARE, riga per riga (`motivoEmailRaccolta`, misurata sull'archivio del 21/12):
+      // l'indirizzo di una persona → solo «Svuota»; dominio diverso dal sito → guarda prima, decidi fra «Svuota» e «Cerca info»; altrimenti «Cerca info».
       const raccolteOrfane = (await sbTutte(url, h,
-        "companies?select=id,nome,stato,email_generica,hs_contatti,contacts(tipo)&email_generica=not.is.null"))
+        "companies?select=id,nome,stato,email_generica,hs_contatti,sito_web,hubspot_id,contacts(tipo,nome_completo,cognome)&email_generica=not.is.null"))
         .filter(daCercareInfo);
       if (raccolteOrfane.length) {
         trovati++;
+        const svuota = a => ({etichetta:"Svuota email raccolta", titoloTasto:"Toglie l'email raccolta dall'azienda (solo se e' ancora questa)",
+          tabella:"companies", ids:[a.id], campi:{email_generica:null}, filtro:"&email_generica=eq."+encodeURIComponent(a.email_generica),
+          fatto:`${a.nome||"azienda"}: email raccolta svuotata`});
+        const cerca = a => ({etichetta:"✉ Cerca info", titoloTasto:"Prima chiede a HubSpot; se non ha gente sua, crea l'Info", tipo:"cercaInfo",
+          azienda:{id:a.id, nome:a.nome, hubspot_id:a.hubspot_id||null}});
         pushAttenzioneGruppo(
-          `📋 ${raccolteOrfane.length} aziende hanno un'email raccolta ma nessun contatto Info: selezionale e premi «✉ Cerca info» (se un Info l'avevi cancellato apposta, svuota anche l'email raccolta)`,
-          raccolteOrfane.slice(0,10).map(a => `   · ${a.nome||"?"} — ${a.email_generica}`));
+          `📋 ${raccolteOrfane.length} aziende hanno un'email raccolta ma nessun contatto Info: per ogni riga c'è il tasto giusto («✉ Cerca info» o «Svuota email raccolta»)`,
+          raccolteOrfane.slice(0,10).map(a => {
+            const m = motivoEmailRaccolta(a);
+            const base = `   · ${a.nome||"?"} — ${a.email_generica}`;
+            return {
+              msg: m && m.tipo === "persona" ? `${base} — è l'indirizzo di ${m.chi}`
+                 : m && m.tipo === "dominio" ? `${base} — dominio ${m.dominioEmail} diverso dal sito ${m.dominioSito}: guarda prima`
+                 : base,
+              apri: a.nome ? {tipo:"azienda", testo:a.nome, hubspot: hubspotUrl("azienda", a.hubspot_id)} : null,
+              azioni: m && m.tipo === "persona" ? [svuota(a)] : m ? [svuota(a), cerca(a)] : [cerca(a)]};
+          }));
       }
 
       // 4 · lo stato afferma contatti che non esistono
       const dice = await sbTutte(url, h,
-        "companies?stato=eq.contatti_trovati&select=id,nome,contacts(id)");
+        "companies?stato=eq.contatti_trovati&select=id,nome,hubspot_id,contacts(id)");
       const bugiarde = dice.filter(a => !(a.contacts||[]).length);
       if (bugiarde.length) {
         trovati++;
-        pushAttenzioneGruppo(`📋 ${bugiarde.length} aziende dicono «contatti_trovati» e non hanno nessun contatto`,
-          bugiarde.slice(0,10).map(a => `   · ${a.nome}`));
+        const mostrate4 = bugiarde.slice(0,10);
+        pushAttenzioneGruppo(`📋 ${bugiarde.length} aziende dicono «contatti_trovati» e non hanno nessun contatto: «Riallinea con HubSpot» chiede a HubSpot e allinea lo stato (o copia i contatti che HubSpot ha)`,
+          mostrate4.map(a => ({msg: `   · ${a.nome}`,
+            apri: a.nome ? {tipo:"azienda", testo:a.nome, hubspot: hubspotUrl("azienda", a.hubspot_id)} : null})),
+          {etichetta: `Riallinea con HubSpot (${mostrate4.length})`, tipo:"riallinea",
+           aziende: mostrate4.map(a => ({id:a.id, nome:a.nome, hubspot_id:a.hubspot_id||null}))});
       }
 
       // 6 e 7 · persone attaccate all'azienda sbagliata
@@ -8561,6 +8717,147 @@ function App() {
   // Il nome di prima resta: la usano i tasti delle voci 1 e 2.
   const timbraContattiDalReferto = eseguiDalReferto;
 
+  // ── REFERTO, TASTI DI REGOLA: INIZIO (v8.2, 21/12/2026) ───────────────────
+  // «apri» su una riga del referto: porta alla scheda Grizzly filtrata, sull'archivio INTERO (nessun lotto, nessun passo: un'azienda
+  // vecchia o un contatto inviato sparirebbero dal filtro di default). Non scrive niente. La ricerca di Aziende guarda nome, sito,
+  // linkedin, citta', settore, stato (NON l'email); quella di Persone guarda nome, email, ruolo, azienda. Il testo va fra virgolette:
+  // una frase attaccata («A. M. ASCENSORI S.R.L.») e non tre parole sparse.
+  const apriDalReferto = (apri) => {
+    if (!apri || !apri.testo) return;
+    const q = '"' + String(apri.testo).replace(/"/g, " ").trim() + '"';
+    if (apri.tipo === "azienda") {
+      lottoFiltroRef.current = "tutti"; setLottoFiltro("tutti");
+      importTutteRunRef.current = true; setImportTutteRun(true);
+      setImportPronteScraper(false); setImportPronteFacebook(false); setImportDominiDiscordi(false);
+      setImportStatoFilter(new Set()); setImportSettoreFilter(""); setImportConfFilter(""); setImportSelected(new Set());
+      setImportSearch(q);
+      setTab("aziende");
+      if (tab === "aziende" || tab === "regia") openImportDati(null);   // da fuori dal gruppo ci pensa l'effetto d'ingresso
+    } else {
+      contattiSoloApertiRef.current = false; contattiTutteRunRef.current = true;   // prima di cambiare scheda: la lettura li legge subito
+      setContattiSoloAperti(false); setContattiTutteRun(true);
+      setPassoFiltro("tutti");
+      setContattiSearch(q);
+      setTab("persone");
+      if (tab === "persone") fetchContattiRun();
+    }
+  };
+
+  // «Riallinea con HubSpot» (controllo 4: `contatti_trovati` senza contatti). HubSpot e' la fonte di verita': si chiede all'agente cosa
+  // ha OGGI. REGOLA: «non letto» non e' «zero contatti»: risposta non 200, `non_letti`, `troncato`, azienda senza id → niente scritto.
+  // 0 contatti → `nessuno_trovato` (update condizionato a `contatti_trovati`). Contatti presenti → COPIA SPECCHIO (decisione di Alberto
+  // 21/12): entrano come `inviato` senza `inviato_il` (non sono partiti da qui: nessuna posta). Niente `linkedin_url` (vincolo unico,
+  // precedente Percopo 23/11). Nome/cognome li divide il trigger `contacts_dividi_nome`. Casi veri: ALTIMANI 5987 (HubSpot
+  // 429334937808, 0 contatti) e A. M. ASCENSORI 4431 (448597654753, Info 873454603488).
+  const riallineaDalReferto = async (azione) => {
+    const aziende = azione.aziende || [];
+    if (!aziende.length) return;
+    if (!await customConfirm(`Riallineare ${aziende.length} aziend${aziende.length===1?"a":"e"} con HubSpot?\n\nSi chiede a HubSpot i contatti di ognuna. Se non ne ha: lo stato diventa «nessuno_trovato». Se ne ha: i contatti che Grizzly non conosce vengono COPIATI qui come «inviato» (nessuna posta parte). Se HubSpot non risponde, non si scrive niente.`)) return;
+    const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
+    const {url:sbUrl, key:sbKey} = getSbCreds();
+    if (!base || !sbUrl || !sbKey) { pushLog("error", "✕ Riallinea: agente o credenziali Supabase mancanti"); showToast("⚠ Agente non configurato"); return; }
+    const h = {apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json"};
+    let nessuno = 0, copiati = 0, nonLette = 0, errori = 0;
+    try {
+      const conId = [];
+      aziende.forEach(a => {
+        if (/^\d+$/.test(String(a.hubspot_id || ""))) conId.push(a);
+        else { nonLette++; pushLog("warn", `⚠ ${a.nome}: non è su HubSpot (manca l'id): non posso controllare`); }
+      });
+      const lette = conId.length ? await leggiContattiHubspot(base, sbBearer(), conId.map(a => a.hubspot_id)) : new Map();
+      const daCopiare = [];
+      for (const a of conId) {
+        const l = lette.get(String(a.hubspot_id));
+        if (!l || !l.letta) { nonLette++; pushLog("warn", `⚠ ${a.nome}: HubSpot non letto (${l ? l.motivo : "nessuna risposta"}): non scrivo niente`); continue; }
+        if (!l.trovata) { nonLette++; pushLog("warn", `⚠ ${a.nome}: su HubSpot l'azienda non esiste più (id ${a.hubspot_id}): non scrivo niente`); continue; }
+        if (!l.contatti.length) {
+          // Condizionato: se nel frattempo lo stato e' cambiato, non si tocca. `representation` per contare le righe VERAMENTE scritte.
+          const r = await fetch(`${sbUrl}/rest/v1/companies?id=eq.${a.id}&stato=eq.contatti_trovati&select=id`, {
+            method:"PATCH", headers:{...h, Prefer:"return=representation"}, body: JSON.stringify({stato:"nessuno_trovato"})});
+          if (!r.ok) { errori++; pushLog("error", `✕ ${a.nome}: scrittura rifiutata (${r.status} ${await r.text()})`); continue; }
+          const righe = await r.json().catch(() => null);
+          if (Array.isArray(righe) && !righe.length) { pushLog("info", `⬡ ${a.nome}: lo stato nel frattempo è cambiato, non l'ho toccata`); continue; }
+          nessuno++;
+          pushLog("ok", `✓ ${a.nome}: HubSpot non ha contatti → nessuno_trovato`);
+        } else daCopiare.push({a, contatti: l.contatti});
+      }
+      if (daCopiare.length) {
+        const tutti = daCopiare.flatMap(x => x.contatti);
+        const idsHs = [...new Set(tutti.map(c => String(c.id)).filter(i => /^\d+$/.test(i)))];
+        const mails = [...new Set(tutti.map(c => String(c.email||"").trim().toLowerCase()).filter(Boolean))];
+        const leggi = async (filtro) => {
+          const r = await fetch(`${sbUrl}/rest/v1/contacts?select=id,company_id,email,hubspot_contact_id&${filtro}`, {headers:h});
+          if (!r.ok) throw new Error(`lettura contatti ${r.status}`);
+          return await r.json();
+        };
+        let perId = [], perMail = [];
+        try {
+          if (idsHs.length) perId = await leggi(`hubspot_contact_id=in.(${idsHs.join(",")})`);
+          if (mails.length) perMail = await leggi(`email=in.(${mails.map(m => encodeURIComponent('"' + m.replace(/"/g, "") + '"')).join(",")})`);
+        } catch(e) {
+          errori++; nonLette += daCopiare.length;
+          pushLog("error", `✕ Non ho potuto leggere i contatti di Grizzly (${e.message}): non copio niente`);
+          daCopiare.length = 0;
+        }
+        for (const {a, contatti} of daCopiare) {
+          const nuovi = [], visti = new Set();
+          for (const c of contatti) {
+            const email = String(c.email||"").trim().toLowerCase();
+            const hs = String(c.id);
+            const gia = perId.find(x => String(x.hubspot_contact_id) === hs) || (email && perMail.find(x => String(x.email||"").toLowerCase() === email));
+            const chi = email || [c.nome, c.cognome].filter(Boolean).join(" ") || hs;
+            if (gia) {
+              if (String(gia.company_id) !== String(a.id)) pushLog("warn", `⚠ ${chi} è in Grizzly su un'altra azienda (id ${gia.company_id}): non lo sposto`);
+              continue;
+            }
+            const chiave = email || hs;
+            if (visti.has(chiave)) continue;
+            visti.add(chiave);
+            const nome = String(c.nome||"").replace(/\s+/g, " ").trim(), cognome = String(c.cognome||"").replace(/\s+/g, " ").trim();
+            const generico = /^info$/i.test(nome) || (!nome && !cognome);
+            const completo = [nome, cognome].filter(Boolean).join(" ") || (email ? "Info" : "(senza nome)");
+            nuovi.push({company_id:a.id, tipo: generico ? "generico" : "persona", nome_completo: completo, email: email || null,
+                        stato:"inviato", inviato_il:null, hubspot_contact_id: hs});
+          }
+          if (!nuovi.length) { pushLog("info", `⬡ ${a.nome}: i contatti di HubSpot sono già tutti in Grizzly`); continue; }
+          const r = await fetch(`${sbUrl}/rest/v1/contacts`, {method:"POST", headers:{...h, Prefer:"return=minimal"}, body: JSON.stringify(nuovi)});
+          if (!r.ok) { errori++; pushLog("error", `✕ ${a.nome}: copia rifiutata (${r.status} ${await r.text()})`); continue; }
+          copiati += nuovi.length;
+          pushLog("ok", `✓ ${a.nome}: copiati da HubSpot ${nuovi.length} contatt${nuovi.length===1?"o":"i"}`);
+        }
+      }
+    } catch(e) {
+      errori++;
+      pushLog("error", `✕ Riallinea interrotto — ${e.message}`);
+    }
+    pushLog(errori ? "warn" : "info", `⬡ Riallinea: ${nessuno} a nessuno_trovato, ${copiati} contatti copiati da HubSpot, ${nonLette} non lette${errori ? `, ${errori} errori` : ""}`);
+    // «Fatto» solo se tutto e' stato deciso: una non letta o un errore lasciano il tasto, perche' un risultato parziale non deve sembrare completo.
+    if (!errori && !nonLette) { setAzioniFatte(p => ({...p, [azione.id]: true})); showToast("✓ Fatto"); }
+    else showToast(errori ? "✕ Errore" : "⚠ Parziale: vedi il log");
+  };
+
+  // «✉ Cerca info» dal referto (controllo 5). La regola sopra tutte: se HubSpot ha gia' gente sua su quell'azienda, Grizzly non crea
+  // l'Info. Si chiede PRIMA a HubSpot (la fotografia `hs_contatti` puo' essere vecchia).
+  const cercaInfoDalReferto = async (azione) => {
+    const az = azione.azienda;
+    if (!az || !az.id) return;
+    if (/^\d+$/.test(String(az.hubspot_id || ""))) {
+      const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
+      if (!base) { pushLog("error", `✕ ${az.nome}: agente non configurato, non posso chiedere a HubSpot`); return; }
+      const l = (await leggiContattiHubspot(base, sbBearer(), [az.hubspot_id])).get(String(az.hubspot_id));
+      if (!l || !l.letta) { pushLog("warn", `⚠ ${az.nome}: HubSpot non letto (${l ? l.motivo : "nessuna risposta"}): non creo l'Info`); return; }
+      if (!l.trovata) { pushLog("warn", `⚠ ${az.nome}: su HubSpot l'azienda non esiste più (id ${az.hubspot_id}): non creo l'Info`); return; }
+      if (l.contatti.length) { pushLog("info", `⬡ HubSpot ha già gente sua su ${az.nome}: Grizzly non ci va`); return; }
+    }
+    await infoAutomatiche("id=in.(" + az.id + ")", "referto");
+  };
+  // Un solo punto da cui un tasto del riquadro parte: le azioni con `tipo` hanno la loro funzione, le altre sono scritture semplici.
+  const eseguiAzioneReferto = (az) =>
+    az.tipo === "riallinea" ? riallineaDalReferto(az)
+    : az.tipo === "cercaInfo" ? cercaInfoDalReferto(az)
+    : eseguiDalReferto(az);
+  // ── REFERTO, TASTI DI REGOLA: FINE
+
   const timbraDatoreOk = async () => {
     const candidati = contattiRun.rows.filter(r => contattiSelected.has(r.id) && daGuardare(r));
     if (!candidati.length) {
@@ -8775,7 +9072,7 @@ function App() {
         //   · i cinque in errore forse vanno rimandati, ma deve essere una
         //     scelta. Alberto, 26/10/2026: «li valutero' io».
         const rows = await sbTutte(sbUrlF, {apikey:sbKeyF, Authorization:`Bearer ${sbBearer()}`},
-          `contacts?select=id&${CONTATTI_PRONTI}&order=id.asc`);
+          `contacts?select=${CONTATTI_PRONTI_SELECT}&${CONTATTI_PRONTI}&order=id.asc`);
         contactIds = rows.map(x=>x.id);
       } catch(e) { contactIds = []; }
     }
@@ -9722,7 +10019,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.1</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.2</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -10998,7 +11295,7 @@ function App() {
                           (BTN: verde = parte qualcosa fuori e si paga). */}
                       {(()=>{
                         const caricati = !!contattiRun.loaded && !contattiRun.loading;
-                        const conti = {guardare:0, cercare:0, ricerca:0, pronti:0, inviati:0, fermi:0};
+                        const conti = {guardare:0, cercare:0, ricerca:0, pronti:0, azienda:0, inviati:0, fermi:0};
                         if (caricati) contattiRun.rows.forEach(r => { conti[passoDi(r)]++; });
                         // Ambito «aperto»: le righe inviate NON sono in memoria, il numero degli Inviati viene da un conteggio (`contattiRun.inviati`).
                         const soloAperto = caricati && contattiRun.ambito === "aperto";
@@ -11028,7 +11325,7 @@ function App() {
                                               : (x.k === "inviati" && soloAperto ? "Inviati: " + n + " (conteggio). Clic: legge le righe inviate di tutte le run (circa 2,6 MB) e le mostra."
                                                                                   : `${x.nome}: ${n}. Clic: mostra solo questo passo nella tabella; un secondo clic lo spegne.`)}
                               style={{display:"flex",flexDirection:"column",alignItems:"flex-start",width:"100%",padding:"6px 10px",borderRadius:8,textAlign:"left",cursor:"pointer",
-                                border:`1px ${x.k==="fermi"?"dashed":"solid"} ${on?x.col:"rgba(148,163,184,0.2)"}`,
+                                border:`1px ${(x.k==="fermi"||x.k==="azienda")?"dashed":"solid"} ${on?x.col:"rgba(148,163,184,0.2)"}`,
                                 background:on?`${x.col}18`:"transparent", color:on?x.col:"#64748b"}}>
                               <span style={{fontSize:10,fontWeight:700,lineHeight:1.2}}>{x.nome}</span>
                               <span style={{fontSize:20,fontWeight:700,lineHeight:1.2,color:(n===null||n===0)?"#475569":(on?x.col:"#94a3b8")}}>{n===null?"—":n}</span>
@@ -11079,12 +11376,15 @@ function App() {
                           </React.Fragment>
                         );
                         const descrFiltro = passoFiltro === "tutti" ? "tutti i passi"
-                          : passoFiltro ? `solo «${[...PASSI_PERSONE, PASSO_FERMI].find(x=>x.k===passoFiltro)?.nome}»`
-                          : "il lavoro aperto (senza Inviati e Fermi)";
+                          : passoFiltro ? `solo «${[...PASSI_PERSONE, PASSO_AZIENDA, PASSO_FERMI].find(x=>x.k===passoFiltro)?.nome}»`
+                          : "il lavoro aperto (senza Inviati, Fermi e Aspettano l'azienda)";
                         return (
                           <div style={{padding:"4px 0 4px"}}>
                             <div style={{display:"flex",gap:6,alignItems:"flex-start"}}>
                               {PASSI_PERSONE.map((x,i) => colonna(x, i === PASSI_PERSONE.length - 1))}
+                              {/* 21/12/2026: «Aspettano l'azienda», cassetto a parte accanto a Fermi (stesso stile, tratteggiato). Pronti per la regola ma l'azienda non ha
+                                  ancora `hubspot_id`: lo scenario 3 non li puo' mandare. Escono da soli quando l'azienda riceve l'id. */}
+                              <div style={{flex:"0 0 170px",marginLeft:14,paddingLeft:14,borderLeft:"1px solid rgba(148,163,184,0.15)",opacity:0.9}}>{casella(PASSO_AZIENDA)}</div>
                               <div style={{flex:"0 0 150px",marginLeft:14,paddingLeft:14,borderLeft:"1px solid rgba(148,163,184,0.15)",opacity:0.9}}>{casella(PASSO_FERMI)}</div>
                             </div>
                             <div style={{fontSize:9,color:C.muted,marginTop:5}}>
@@ -11236,6 +11536,17 @@ function App() {
                                                       style={{color:C.yellow,marginRight:4,cursor:"help"}}>⚠</span>
                                               )}
                                               {ct.companies?.nome||"—"}
+                                              {/* 21/12/2026: nel cassetto «Aspettano l'azienda» si vede dove e' ferma l'azienda, e un clic porta alla linguetta di Da guardare che la mostra
+                                                  (stessa navigazione di barra e pulsanti: `setCodeSubTab` + `setTab("revisione")`). */}
+                                              {passoDi(ct) === "azienda" && (()=>{
+                                                const f = etichettaAziendaFerma(ct.companies?.stato);
+                                                if (!f) return null;
+                                                return f.linguetta
+                                                  ? <button onClick={e=>{ e.stopPropagation(); setCodeSubTab(f.linguetta); setTab("revisione"); }}
+                                                      title={`L'azienda è ferma in «${f.testo}», senza id HubSpot: i contatti partono da soli quando l'azienda arriva su HubSpot. Clic: la linguetta di Da guardare dove la trovi.`}
+                                                      style={{marginLeft:6,padding:"0 5px",fontSize:9,color:"#f59e0b",background:"transparent",border:"1px dashed rgba(245,158,11,0.5)",borderRadius:8,cursor:"pointer"}}>{f.testo}</button>
+                                                  : <span title="L'azienda non ha ancora l'id HubSpot: i contatti partono da soli quando arriva." style={{marginLeft:6,fontSize:9,color:"#f59e0b"}}>{f.testo}</span>;
+                                              })()}
                                             </td>
                                             <td style={{padding:"5px 8px",maxWidth:140,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} onClick={e=>e.stopPropagation()}>
                                               {ct.companies?.sito_web
@@ -12644,7 +12955,7 @@ function App() {
                                   <span style={{marginLeft:"auto",display:"flex",gap:4,flexShrink:0}}>
                                   {(a.azioni||[]).map(az => azioniFatte[az.id]
                                     ? <span key={az.id} style={{fontSize:9,color:C.muted}}>✓ fatto</span>
-                                    : <button key={az.id} onClick={(e)=>{ e.stopPropagation(); eseguiDalReferto(az); }}
+                                    : <button key={az.id} onClick={(e)=>{ e.stopPropagation(); eseguiAzioneReferto(az); }}
                                         title="Scrive in archivio: il referto non segnalerà più queste righe. Si può annullare dal database."
                                         style={{...BTN.base,...BTN.blu,padding:"1px 7px",fontSize:9}}>
                                         {az.etichetta}
@@ -12658,6 +12969,11 @@ function App() {
                                     </span>
                                     {r.link && <a href={r.link} target="_blank" rel="noopener noreferrer" onClick={e=>e.stopPropagation()}
                                       title="Apri su LinkedIn, per guardare" style={{fontSize:fs-1,color:C.accent||"#60a5fa",textDecoration:"none",flexShrink:0}}>↗</a>}
+                                    {r.apri && <button onClick={(e)=>{ e.stopPropagation(); apriDalReferto(r.apri); }}
+                                      title="Apre la scheda in Grizzly su questa riga (non scrive niente)"
+                                      style={{...BTN.base,...BTN.grigio,padding:"0 6px",fontSize:9}}>apri</button>}
+                                    {r.apri && r.apri.hubspot && <a href={r.apri.hubspot} target="_blank" rel="noopener noreferrer" onClick={e=>e.stopPropagation()}
+                                      title="Apri il record su HubSpot" style={{fontSize:fs-1,color:C.accent||"#60a5fa",textDecoration:"none",flexShrink:0}}>HubSpot ↗</a>}
                                     <span style={{marginLeft:"auto",display:"flex",gap:4,flexShrink:0,alignItems:"center"}}>
                                     {r.modificaNome && !(r.azioni||[]).some(az=>azioniFatte[az.id]) && (azioniFatte["nome·"+r.modificaNome.id]
                                       ? <span style={{fontSize:9,color:C.muted}}>salvato</span>
@@ -12680,7 +12996,7 @@ function App() {
                                         })())}
                                     {(r.azioni||[]).map(az => azioniFatte[az.id]
                                       ? <span key={az.id} style={{fontSize:9,color:C.muted}}>{az.colonna==="stato"?"scartato":"✓ fatto"}</span>
-                                      : <button key={az.id} onClick={(e)=>{ e.stopPropagation(); eseguiDalReferto(az); }}
+                                      : <button key={az.id} onClick={(e)=>{ e.stopPropagation(); eseguiAzioneReferto(az); }}
                                           title={az.titoloTasto||""}
                                           style={{...BTN.base,...BTN.blu,padding:"0 6px",fontSize:9}}>
                                           {az.etichetta}
