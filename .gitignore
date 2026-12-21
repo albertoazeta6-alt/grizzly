@@ -9,10 +9,3 @@
 # combinazione che Jekyll consideri sintassi malformata e il build fallisce.
 # Senza questa eccezione il file verrebbe ignorato come tutto il resto.
 !.nojekyll
-# `nuova.html` e' la seconda pagina di Grizzly (17/12/2026): la nuova
-# interfaccia, servita da GitHub Pages su .../grizzly/nuova.html accanto a
-# index.html, che resta viva. Stesso ciclo di index.html: pubblica.ps1 -Nuova
-# la copia in radice solo per il commit e poi la cancella, quindi senza questa
-# eccezione `git add` la rifiuterebbe. Il sorgente grizzly/nuova.html resta
-# ignorato come grizzly/index.html (il pattern `*` copre le sottocartelle).
-!nuova.html
