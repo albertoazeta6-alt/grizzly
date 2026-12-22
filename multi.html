@@ -726,7 +726,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.1";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.2";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -977,7 +977,9 @@ async function loadCodeQueue() {
     let righe = [], offset = 0;
     for (;;) {
       const r = await fetch(`${url}/rest/v1/${q}&order=creato_il.asc,id.asc&limit=${BATCH}&offset=${offset}`, {headers:h});
-      const b = r.ok ? await r.json() : [];
+      // 22/12/2026: un errore non e' una pagina vuota. Si lancia, e `loadCodeQueue` risponde null («non letta»).
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const b = await r.json();
       righe = righe.concat(b);
       if (b.length < BATCH) return righe;
       offset += BATCH;
@@ -1016,7 +1018,7 @@ async function loadCodeQueue() {
     ]);
     // rilanciaReady NON viene impostato da loadCodeQueue — solo le azioni manuali dell'utente
     // (approva URL, salva sito) lo attivano, per evitare che compaia sulla prima run
-    return {siti: siti||[], urlAmbigue: urlAmbigue||[], contatti: contatti||[]};
+    return {siti: siti||[], urlAmbigue: urlAmbigue||[], contatti: contatti||[], errore:false};
   } catch { return null; }
 }
 
@@ -1877,6 +1879,21 @@ const riepilogoNessunaPronta = (esito, ambito) => {
 };
 // ── CERCA PERSONE: FINE ──────────────────────────────────────────────────────
 
+// ── HUBSPOT NON LETTO: INIZIO ─────────────────────────────────────────────
+// 22/12/2026. Con la sessione chiusa l'agente rispondeva 401 e la pagina diceva solo «970 NON lette» e «HubSpot ha già contatti o non l'ho
+// potuto leggere»: due casi diversi in una frase. La regola non cambia (non letta = non parte), cambia cosa si dice.
+const TOAST_ACCESSO_SCADUTO = "⚠ Accesso scaduto: esci e rientra in Grizzly, poi ricarica";
+const esitoLettura = (vivo, chieste) => {
+  const lette = chieste.filter(a => typeof vivo.get(a.id) === "boolean").length;
+  return {lette, nonLette: chieste.length - lette, accessoRifiutato: !!vivo.accessoRifiutato};
+};
+const messaggioNessunaPronta = ({lette, nonLette, accessoRifiutato}) =>
+  accessoRifiutato ? TOAST_ACCESSO_SCADUTO
+  : !lette && nonLette ? `⚠ Non ho potuto leggere HubSpot (0 su ${nonLette}): riprova`
+  : !lette ? "⚠ Nessuna azienda pronta"
+  : `⚠ Nessuna azienda pronta: HubSpot ha già contatti${nonLette ? ` (${nonLette} non lette)` : ""}`;
+// ── HUBSPOT NON LETTO: FINE
+
 // Un SUGGERIMENTO di nome dall'indirizzo del profilo, da controllare sul
 // profilo vero. Solo se l'indirizzo e' fatto di due o tre parole che non sono
 // della ditta: «roberto-leto-81a677163» → Roberto Leto; «ascensori-luciano-
@@ -2026,6 +2043,7 @@ async function leggiContattiHubspot(base, token, ids) {
         body: JSON.stringify({hubspot_ids: parte}),
       });
       if (!r.ok) {
+        if (r.status === 401) perId.accessoRifiutato = true;   // 22/12/2026: la causa si dice (vedi «HUBSPOT NON LETTO»)
         const j = await r.json().catch(() => ({}));
         nonLetta(r.status === 401 ? "login mancante (401)" : `l'agente ha risposto ${r.status}${j && j.motivo ? ": " + j.motivo : ""}`);
         continue;
@@ -2100,11 +2118,13 @@ async function hubspotViviPer(base, token, aziende, opzioni) {
   let lette;
   try { lette = await leggiContattiHubspot(base, token, daLeggere.map(a => String(a.hubspot_id))); }
   catch (e) { lette = new Map(); }
+  if (lette.accessoRifiutato) esito.accessoRifiutato = true;   // l'agente ha rifiutato il login: non e' un guasto di HubSpot
   for (const az of daLeggere) {
     const l = lette.get(String(az.hubspot_id));
     if (l && ((l.letta && !l.trovata) || /fusione/.test(l.motivo || ""))) hsIdDaCorreggereCache.set(String(az.hubspot_id), ora);
     else hsIdDaCorreggereCache.delete(String(az.hubspot_id));
-    if (!l || !l.letta || !l.trovata) { esito.set(az.id, null); continue; }                // risposta non 200, `non_letti`, troncata, azienda sparita da HubSpot: non letta
+    // 22/12/2026: non letta = via anche il valore di prima. Chi decide (ePerFacebook, ePronta) legge la cache, e un `false` di pochi minuti fa la faceva partire.
+    if (!l || !l.letta || !l.trovata) { hsVivoCache.delete(String(az.hubspot_id)); esito.set(az.id, null); continue; }   // risposta non 200, `non_letti`, troncata, azienda sparita da HubSpot: non letta
     const valore = (l.contatti || []).length > 0;
     hsVivoCache.set(String(az.hubspot_id), {valore, il: ora});
     esito.set(az.id, valore);
@@ -2392,6 +2412,11 @@ const linguettaDiApertura = (badge) => {
   return conLavoro || LINGUETTE_DA_GUARDARE[0];
 };
 // ── DA GUARDARE: FINE
+
+// ── BADGE DA GUARDARE: INIZIO
+// 22/12/2026: una coda non letta (null) non vale 0. Con una parte mancante il badge dice «—», come «Altro»: un totale parziale non deve sembrare intero.
+const badgeDaGuardare = parti => parti.some(p => p === null || p === undefined) ? null : parti.reduce((t, p) => t + p, 0);
+// ── BADGE DA GUARDARE: FINE
 
 // ── LA PLANCIA: INIZIO
 // LA PLANCIA DELLE FASI — 18/12/2026 (v7.5, pezzo 5a). Decisione 5 di Alberto: per ogni fase «in coda · lavora/ferma/piantata · ultima attivita' ·
@@ -2732,6 +2757,10 @@ const dividiInVolo = (righe) => {
 };
 // La prenotazione: passa solo chi non e' stato timbrato DOPO la nostra lettura (`lettoIl`), cioe' da un altro clic o da un'altra scheda.
 const filtroPrenotazione = (lettoIl) => `or=(invio_lanciato_il.is.null,invio_lanciato_il.lte.${lettoIl})`;
+// LANCIATO DA POCO — 22/12/2026 (v8.13). Caso vero: lancio alle 15:48:12, auto-invio alle 15:48:23, 12 contatti segnalati «controlla lo
+// scenario 3» e tutti arrivati fra 15:48:28 e 15:48:56: Make li stava solo caricando. Timbro assente o illeggibile: nel dubbio si avvisa.
+const INVIO_RECENTE_MS = 10 * 60 * 1000;
+const lanciatoDaPoco = (c, adesso) => adesso - Date.parse(c?.invio_lanciato_il) < INVIO_RECENTE_MS;
 // ── INVIO IN VOLO: FINE
 
 // ── SENZA SELEZIONE: INIZIO
@@ -2906,8 +2935,11 @@ const SezioneUtenti = ({righe, mio, onSalvato, onRiprova, conferma, showToast}) 
   const [bozzaUtente, setBozzaUtente] = useState(null);   // {nuovo, dati, prima}
   const [salvoUtente, setSalvoUtente] = useState(false);
   const [erroreUtente, setErroreUtente] = useState(null);
+  // 22/12/2026 (v9.2): salvataggio riuscito (PATCH 200) ma non visto, il toast sta in basso a destra per 3 secondi. La conferma resta sulla riga
+  // finche' non si riapre un modulo o si lascia la scheda.
+  const [confermato, setConfermato] = useState(null);   // {id, ora}
   const admin = mio?.stato === "attivo" && mio.ruolo === "admin";
-  const apri = (p) => { setErroreUtente(null); setBozzaUtente(p ? {nuovo:false, prima:p, dati:{...UTENTE_NUOVO, ...pulisciUtente(p)}} : {nuovo:true, prima:null, dati:{...UTENTE_NUOVO}}); };
+  const apri = (p) => { setErroreUtente(null); setConfermato(null); setBozzaUtente(p ? {nuovo:false, prima:p, dati:{...UTENTE_NUOVO, ...pulisciUtente(p)}} : {nuovo:true, prima:null, dati:{...UTENTE_NUOVO}}); };
   const metti = (campo, v) => setBozzaUtente(b => ({...b, dati:{...b.dati, [campo]:v}}));
   const salva = async () => {
     const {nuovo, dati, prima} = bozzaUtente;
@@ -2917,8 +2949,9 @@ const SezioneUtenti = ({righe, mio, onSalvato, onRiprova, conferma, showToast}) 
     setSalvoUtente(true); setErroreUtente(null);
     const esito = await salvaProfilo({profilo:dati, nuovo});
     setSalvoUtente(false);
-    if (!esito.ok) { setErroreUtente(esito.errore); return; }
+    if (!esito.ok) { setErroreUtente(esito.errore); setConfermato(null); return; }
     onSalvato(esito.riga);
+    setConfermato({id:esito.riga.id, ora:new Date().toLocaleTimeString("it-IT", {hour:"2-digit", minute:"2-digit"})});
     setBozzaUtente(null);
     showToast("✓ Utente salvato");
   };
@@ -2982,7 +3015,8 @@ const SezioneUtenti = ({righe, mio, onSalvato, onRiprova, conferma, showToast}) 
                   ? <span>Lemlist email: {p.lemlist_campagna_email || "—"} · LinkedIn: {p.lemlist_campagna_linkedin || "—"}</span>
                   : <span style={{color:C.muted}}>solo HubSpot, niente Lemlist</span>}
                 <span>può inviare da solo: {p.invio_autonomo?"sì":"no"}</span>
-                {admin && <button onClick={()=>apri(p)} disabled={salvoUtente} style={{...BTN.base,...BTN.grigio,marginLeft:"auto",padding:"3px 10px"}}>Modifica</button>}
+                {confermato?.id === p.id && <span style={{color:C.green,marginLeft:"auto",fontWeight:600}}>✓ Salvato alle {confermato.ora}</span>}
+                {admin && <button onClick={()=>apri(p)} disabled={salvoUtente} style={{...BTN.base,...BTN.grigio,marginLeft:confermato?.id === p.id ? 0 : "auto",padding:"3px 10px"}}>Modifica</button>}
               </div>
             ))}
           {admin && (bozzaUtente?.nuovo
@@ -3894,7 +3928,7 @@ function App() {
   // Edit temporaneo in Impostazioni
   const [settingEdit, setSettingEdit] = useState({}); // {chiave: valore_editato}
   // Code di Revisione
-  const [codeQueue, setCodeQueue] = useState({siti:[], urlAmbigue:[], contatti:[], rilanciaReady:false, loading:false, loaded:false});
+  const [codeQueue, setCodeQueue] = useState({siti:[], urlAmbigue:[], contatti:[], rilanciaReady:false, loading:false, loaded:false, errore:false});
   // LA PLANCIA (v7.5, 18/12/2026): il risultato dell'ultimo giro, una riga per fase (vedi `statoFase`). `letta` false = nessun giro ancora fatto.
   const [plancia, setPlancia] = useState({letta:false, righe:[], vistoIl:0});
   const queueCountsRef = React.useRef(null);    // la coda Scraper la legge gia' fetchQueueCounts: la plancia la riusa, non la rilegge
@@ -4281,6 +4315,7 @@ function App() {
     const lista = (aziende || []).filter(idHubspotValido);
     if (!lista.length) return new Map();
     const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
+    if (!base) lista.forEach(a => hsVivoCache.delete(String(a.hubspot_id)));   // non lette: nessun valore di prima (vedi `hubspotViviPer`)
     if (!base) { pushLog("warn", `⚠ ${perche}: agente non configurato, non posso chiedere a HubSpot (le aziende restano «non lette»)`); return new Map(); }
     pushLog("info", `⬡ Chiedo a HubSpot ${lista.length} aziend${lista.length===1?"a":"e"}… (${perche})`);
     setHsVivoLettura({perche, n: lista.length});
@@ -4289,11 +4324,18 @@ function App() {
     finally { setHsVivoLettura(null); setHsVivoTick(t => t + 1); }
     const conta = {true: 0, false: 0, null: 0};
     lista.forEach(a => { conta[String(m.has(a.id) ? m.get(a.id) : null)]++; });
+    const lettura = esitoLettura(m, lista);
+    // Accesso rifiutato: UNA riga che dice la causa, niente nomi (sarebbero tutti, per lo stesso motivo).
+    if (lettura.accessoRifiutato) {
+      pushLog("error", `✕ ${perche}: accesso scaduto, l'agente ha rifiutato il login (401) — ${lettura.nonLette} aziende non lette (restano fuori). Esci e rientra in Grizzly, poi ricarica.`);
+      showToast(TOAST_ACCESSO_SCADUTO);
+      return m;
+    }
     pushLog(conta.null ? "warn" : "info", `⬡ HubSpot risponde: ${conta.false} senza contatti, ${conta.true} con contatti${conta.null ? `, ${conta.null} NON lette (restano fuori)` : ""}`);
     // v8.6 (22/12): queste non si leggeranno mai finche' l'id non si corregge: si dice chi sono, senno' «N NON lette» non si puo' risolvere.
     const daCorreggere = lista.filter(a => hsIdDaCorreggere(a));
     if (daCorreggere.length) pushLog("warn", `⚠ Id HubSpot da correggere (azienda fusa o sparita su HubSpot): ${daCorreggere.slice(0, 15).map(a => a.nome).join(" · ")}${daCorreggere.length > 15 ? ` …e altre ${daCorreggere.length - 15}` : ""}`);
-    if (nomi) {
+    if (nomi && lettura.lette) {   // con zero lette l'elenco dei nomi non dice niente in piu' del conto qui sopra
       // alla partenza: chi non parte lo si dice col nome e col motivo (cap a 15 nomi, il resto in una riga)
       const fuori = lista.filter(a => m.get(a.id) !== false);
       fuori.slice(0, 15).forEach(a => pushLog("warn", `⚠ ${a.nome}: non parte — ${m.get(a.id) === true ? "HubSpot ha già contatti" : "HubSpot non letto"}`));
@@ -4313,7 +4355,7 @@ function App() {
     if (hsVivoServitoRef.current === chiave) return;
     hsVivoServitoRef.current = chiave;
     const cand = candidateDa(importDati.rows, [...(scr ? [candidataScraper] : []), ...(fb ? [candidataFacebook] : [])]);
-    if (cand.length) leggiVivoPer(cand, {perche: scr && fb ? "Pronte per Scraper e Facebook" : scr ? "Pronte per lo Scraper" : "Pronte per Facebook"});
+    if (cand.length) leggiVivoPer(cand, {perche: scr && fb ? "Pronte per LinkedIn e Facebook" : scr ? "Pronte per LinkedIn" : "Pronte per Facebook"});
   }, [importPronteScraper, importPronteFacebook, importDati.loading, importDati.rows, mappaContattiTick]);
   // Quante candidate non hanno ancora il dato vivo (null = non letto o scaduto). Serve ai numeri: «— (N da verificare)» e non uno zero finto.
   const daVerificareVivo = (quali) => candidateDa(importDati.rows, quali).filter(r => hsVivoDi(r) === null && !hsIdDaCorreggere(r)).length;
@@ -4609,6 +4651,7 @@ function App() {
   // L'auto-invio li usa come ambito: senza, mandava tutti gli idonei del
   // database invece dei soli appena cercati.
   const lottoRicercaRef         = React.useRef(null);
+  const lottoInCodaAvvisatoRef  = React.useRef(null);   // il lotto per cui si e' gia' detto «ancora in coda»
   // v5.47 — l'avviso «ricerca conclusa ma non so su quali contatti» si dice una
   // volta per ogni ricerca, non a ogni giro di polling. Si riarma quando parte
   // una ricerca nuova. Vedi il commento esteso dove viene letto.
@@ -5041,7 +5084,7 @@ function App() {
     // quest'azienda. Con contatti (true) o non letto (null) non si crea: la regola e' la stessa della coda (`inCodaProfiloPersonale`, solo `false` passa).
     const vivo = await leggiVivoPer([az], {perche: `Crea contatto dal profilo (${az.nome})`, senzaCache: true});
     if (vivo.get(az.id) !== false) {
-      const motivoStop = vivo.get(az.id) === true ? "HubSpot ha già contatti su quest'azienda" : "non ho potuto leggere HubSpot";
+      const motivoStop = vivo.accessoRifiutato ? "accesso scaduto: esci e rientra in Grizzly, poi ricarica" : vivo.get(az.id) === true ? "HubSpot ha già contatti su quest'azienda" : "non ho potuto leggere HubSpot";
       showToast(`⚠ Contatto non creato: ${motivoStop}`);
       pushLog("warn", `👤 ${az.nome}: contatto non creato dal profilo personale — ${motivoStop}`);
       return;
@@ -5137,7 +5180,7 @@ function App() {
     setCodeQueue(q=>({...q,loading:true}));
     loadCodeQueue().then(data=>{
       if(data) setCodeQueue({...data,loading:false,loaded:true});
-      else setCodeQueue(q=>({...q,loading:false,loaded:true}));
+      else setCodeQueue(q=>({...q,loading:false,errore:true}));   // `loaded` resta com'era: i dati gia' in pagina restano, ma non sono freschi
     });
   }, [tab, sbReady]);
 
@@ -6044,8 +6087,13 @@ function App() {
     const {url, key} = getSbCreds(); if(!url||!key) return;
     const h = {apikey:key, Authorization:`Bearer ${sbBearer()}`, Prefer:"count=exact", Range:"0-0"};
     const cnt = async (endpoint) => {
-      try { const r = await fetch(`${url}/rest/v1/${endpoint}`,{headers:h}); const cr = r.headers.get("content-range")||"0/0"; return parseInt(cr.split("/")[1]||"0"); }
-      catch { return null; }
+      // 22/12/2026: una risposta d'errore (401, 500) non ha content-range e diventava «0», cioe' una coda vuota. Senza un totale vero e' null
+      // («non ho potuto leggere»). Con zero righe PostgREST puo' rispondere 416 ma col totale («*/0»): quello e' uno zero vero.
+      try {
+        const r = await fetch(`${url}/rest/v1/${endpoint}`,{headers:h});
+        const n = parseInt((r.headers.get("content-range") || "").split("/")[1]);
+        return isNaN(n) ? null : n;
+      } catch { return null; }
     };
     // 21/12/2026 (v8.3) — gli ID in coda Scraper, per la «Riserva» della barra. Il 21/12 Alberto vedeva «9 pronte Scraper» e «9 Coda Scraper»: le
     // stesse 9 aziende contate due volte (la Riserva comprendeva anche quelle gia' in coda, perche' `scraper_coda_il` non e' fra le colonne in
@@ -6065,8 +6113,7 @@ function App() {
         return ids;
       } catch { return null; }
     };
-    // 22/12/2026 (v8.12) — quante aspettano il giro di Facebook. Non usa `cnt`: li' una risposta d'errore senza content-range diventa «0», e una coda
-    // non letta sembrerebbe vuota. Qui senza un totale vero e' null («—»). Con zero righe puo' tornare 416, ma il totale c'e' lo stesso.
+    // 22/12/2026 (v8.12) — quante aspettano il giro di Facebook. Stessi tre esiti di `cnt`: senza un totale vero e' null («—»), mai 0.
     const leggiCodaFacebook = async () => {
       try {
         const r = await fetch(`${url}/rest/v1/companies?${CODA_FACEBOOK}&select=id&limit=1`, {headers:h});
@@ -6176,7 +6223,9 @@ function App() {
   const signOut = async () => {
     const {url: sbUrl, key: sbKey} = getSbCreds();
     if (sbUrl && sbKey && authSession?.access_token) {
-      try { await fetch(`${sbUrl}/auth/v1/logout`, {method:'POST', headers:{apikey:sbKey, Authorization:`Bearer ${authSession.access_token}`}}); } catch(e) {}
+      // 22/12/2026: `scope=local` chiude SOLO questa sessione. Senza, il logout e' globale: alle 15:23 «Esci» in multi.html ha chiuso anche
+      // quella di index.html, e l'agente e phantom-input (che chiedono /auth/v1/user) l'hanno rifiutata: 970 aziende su 970 «NON lette».
+      try { await fetch(`${sbUrl}/auth/v1/logout?scope=local`, {method:'POST', headers:{apikey:sbKey, Authorization:`Bearer ${authSession.access_token}`}}); } catch(e) {}
     }
     localStorage.removeItem('grizzly_multi_auth');
     setUtenti({chi:null, righe:undefined});
@@ -7013,7 +7062,12 @@ function App() {
     const t = setInterval(() => giro(), 60 * 1000);
     const lascia = () => { if (alComandoRef.current === true) liberaLucchetto(MIO_ID_PAGINA); };
     window.addEventListener("beforeunload", lascia);
-    return () => { vivo = false; clearInterval(t); window.removeEventListener("beforeunload", lascia); };
+    return () => {
+      vivo = false; clearInterval(t); window.removeEventListener("beforeunload", lascia);
+      // 22/12/2026: da usciti il comando puo' prenderlo un'altra pagina. Al rientro non vale il «si'» di prima: null finche' non torna il primo giro.
+      alComandoRef.current = null;
+      setComando(c => ({...c, alComando:null}));
+    };
   }, [dentro]);
 
   // Polling regolare. Anche questo si monta una volta sola: l'intervallo chiama
@@ -7030,7 +7084,7 @@ function App() {
     if (!sbReady) return;
     const refresh = () => {
       loadCodeQueue().then(data => {
-        if (data) setCodeQueue(q => ({...q, ...data}));
+        setCodeQueue(q => data ? {...q, ...data, loaded:true} : {...q, errore:true});
       });
       fetchQueueCounts();
     };
@@ -7077,8 +7131,14 @@ function App() {
     // L'unica fonte che sa se la ricerca e' finita e' /email-persona/stato.
     // La prova e' in grizzly/test_autoinvio_email.js, che rigioca quel log.
     if (ricercaEmailInCorsoRef.current) return;
-    const inCoda     = rows.filter(r => r.stato === "enrichment_richiesto").length;
-    const pronti     = rows.filter(r => r.stato === "email_trovata" || r.stato === "email_non_trovata").length;
+    // 22/12/2026 (Alberto): con un lotto noto, per DECIDERE (e per riarmare la guardia) contano solo le persone della ricerca appena lanciata.
+    // Alle 12:23, 8 contatti in coda senza nessuna ricerca hanno trattenuto l'invio di 14 gia' conclusi, senza un avviso. Lotto ignoto: come prima.
+    // CHI parte non cambia: il lotto, meno gli oltre-lead. `tuttiPronti` serve solo al conto «altri N pronti ma non di questa ricerca».
+    const lottoNoto  = Array.isArray(lottoRicercaRef.current) && lottoRicercaRef.current.length ? lottoRicercaRef.current : null;
+    const contano    = lottoNoto ? rows.filter(r => lottoNoto.includes(r.id)) : rows;
+    const inCoda     = contano.filter(r => r.stato === "enrichment_richiesto").length;
+    const pronti     = contano.filter(r => r.stato === "email_trovata" || r.stato === "email_non_trovata").length;
+    const tuttiPronti = rows.filter(r => r.stato === "email_trovata" || r.stato === "email_non_trovata").length;
     // La guardia impedisce il doppio invio dello stesso gruppo, ma va riarmata
     // quando arriva un gruppo nuovo: altrimenti il primo ciclo la consuma e i
     // contatti messi in coda dopo restano fermi per sempre, senza che nulla lo
@@ -7089,6 +7149,23 @@ function App() {
     autoInvioTrattenutoRef.current = false;
     if (inCoda > 0) lemlistAutoFiredRef.current = false;
     if (lemlistAutoFiredRef.current) return;
+    // Ricerca finita ma qualcuno DEL lotto e' ancora in coda: l'invio aspetta, e lo dice una volta sola per lotto. Parla solo la pagina al comando.
+    if (lottoNoto && inCoda > 0) {
+      if (lottoInCodaAvvisatoRef.current !== lottoNoto && alComandoPer("Auto-invio a HubSpot + Lemlist")) {
+        lottoInCodaAvvisatoRef.current = lottoNoto;
+        pushLog("warn", `⬡ ${inCoda} della ricerca ${inCoda===1?"è ancora":"sono ancora"} in coda: l'invio aspetta. Rilancia la ricerca o manda gli altri a mano.`);
+      }
+      return;
+    }
+    // 22/12/2026: nessuno del lotto pronto ne' in coda, ma in archivio altri pronti: la 8.12 lo diceva. Il segno sta sull'array del lotto (nuovo a
+    // ogni ricerca), quindi una volta per lotto. Qui si avvisa soltanto.
+    if (lottoNoto && pronti === 0 && tuttiPronti > 0) {
+      if (!lottoNoto.senzaProntiDetto && alComandoPer("Auto-invio a HubSpot + Lemlist")) {
+        lottoNoto.senzaProntiDetto = true;
+        pushLog("warn", "⬡ Ricerca conclusa: nessuno dei contatti cercati e' pronto per l'invio.");
+      }
+      return;
+    }
     if (pronti > 0 && inCoda === 0) {
       // Lucchetto (17/12/2026): l'auto-invio manda posta a nome di Alberto, e con
       // due pagine aperte partirebbe due volte. Si controlla PRIMA di ogni altro
@@ -7167,7 +7244,7 @@ function App() {
         return;
       }
       lemlistAutoFiredRef.current = true;
-      const esclusi = pronti - daInviare.length;
+      const esclusi = tuttiPronti - daInviare.length;
       pushLog("ok", `✓ Ricerca email terminata — auto-invio ${daInviare.length} contatt${daInviare.length===1?"o":"i"} a HubSpot + Lemlist`);
       if (esclusi > 0) {
         pushLog("info", `⬡ Altri ${esclusi} contatti sono pronti ma NON fanno parte di questa ricerca: restano fermi, inviali tu quando vuoi`);
@@ -7278,9 +7355,9 @@ function App() {
   const badgeLinguette = (conReferto = true) => {
     const n = v => (typeof v === "number" && !isNaN(v)) ? v : null;
     return {
-      siti_mancanti:   codeQueue.loaded ? codeQueue.siti.length : n(queueCounts.siti),
+      siti_mancanti:   codeQueue.loaded && !codeQueue.errore ? codeQueue.siti.length : n(queueCounts.siti),
       classificazione: classifReview.loaded ? classifReview.rows.filter(daDecidere).length : n(queueCounts.classifDaRevedere),
-      url_ambigui:     codeQueue.loaded ? codeQueue.urlAmbigue.length : n(queueCounts.urlAmbigue),
+      url_ambigui:     codeQueue.loaded && !codeQueue.errore ? codeQueue.urlAmbigue.length : n(queueCounts.urlAmbigue),
       facebook:        n(queueCounts.facebookDaDecidere),
       profili:         profiliCoda.loaded && !profiliCoda.errore ? profiliCoda.rows.length : null,
       referto:         conReferto ? n(giroRefertoRef.ultimoEsito) : null,
@@ -9249,7 +9326,7 @@ function App() {
     const cand = (righe||[]).filter(a => daCercareInfo(a, false));
     const vivo = cand.length ? await leggiVivoPer(cand, {perche: `Info dopo ${motivo}`, senzaCache: true}) : new Map();
     const ids = cand.filter(a => vivo.get(a.id) === false).map(a => a.id);
-    if (!ids.length) { pushLog("info", `✉ Info dopo ${motivo}: nessuna nuova (0)${cand.length ? ` — ${cand.length} da guardare ma HubSpot ha già contatti (non ci si va) o non l'ho potuto leggere (quelle restano nel referto, voce 5)` : ""}`); return; }
+    if (!ids.length) { if (!vivo.accessoRifiutato) pushLog("info", `✉ Info dopo ${motivo}: nessuna nuova (0)${cand.length ? ` — ${cand.length} da guardare ma HubSpot ha già contatti (non ci si va) o non l'ho potuto leggere (quelle restano nel referto, voce 5)` : ""}`); return; }
     try {
       const r = await chiamaAgente(base, "/email-azienda/avvia", {companyIds: ids});
       const data = r.ok ? await r.json().catch(() => ({})) : {status:`HTTP ${r.status}`};
@@ -9524,10 +9601,10 @@ function App() {
     const sel = importDati.rows.filter(r => importSelected.has(r.id));
     // PARTENZA (v8.5, 21/12): HubSpot si rilegge SENZA cache per le selezionate che le altre condizioni darebbero per pronte; chi ha contatti o non e' letto non parte.
     const daChiedere = candidateDa(sel, [candidataFacebook]);
-    if (daChiedere.length) await leggiVivoPer(daChiedere, {perche: "In coda Facebook", senzaCache: true, nomi: true});
+    const lettura = daChiedere.length ? esitoLettura(await leggiVivoPer(daChiedere, {perche: "In coda Facebook", senzaCache: true, nomi: true}), daChiedere) : null;
     const buoni  = sel.filter(ePerFacebook);
     const scarti = sel.length - buoni.length;
-    if (!buoni.length) { showToast("⚠ Nessuna delle selezionate è pronta per Facebook"); return; }
+    if (!buoni.length) { showToast(lettura && (lettura.accessoRifiutato || !lettura.lette) ? messaggioNessunaPronta(lettura) : "⚠ Nessuna delle selezionate è pronta per Facebook"); return; }
     if (scarti && !await customConfirm(
       `${buoni.length} aziende sono pronte per Facebook.\n` +
       `${scarti} verranno saltate: hanno gia' un'email o una pagina LinkedIn, sono gia' state guardate, hanno gente su HubSpot, o il giro automatico non e' finito.\n\nProcedo?`)) return;
@@ -9597,12 +9674,15 @@ function App() {
     // PARTENZA (v8.5, 21/12): si rilegge HubSpot SENZA cache per le sole aziende che le altre condizioni darebbero per pronte. Chi risulta con contatti o non letto
     // non parte e il log lo dice col nome. `hsVivoDi` torna fresco perche' la lettura appena fatta l'ha scritto nella cache.
     const daChiedere = candidateDa(righe, [candidataScraper, candidataFacebook]);
+    let lettura = {lette: 0, nonLette: 0, accessoRifiutato: false};
     if (daChiedere.length) {
       showToast(`⬡ Chiedo a HubSpot ${daChiedere.length} aziende…`);
-      await leggiVivoPer(daChiedere, {perche: "Cerca persone", senzaCache: true, nomi: true});
+      lettura = esitoLettura(await leggiVivoPer(daChiedere, {perche: "Cerca persone", senzaCache: true, nomi: true}), daChiedere);
+      // Non letta nemmeno una: non c'e' niente da smistare, si dice perche' (senza la finestra di riepilogo).
+      if (!lettura.lette) { showToast(messaggioNessunaPronta(lettura)); return; }
     }
     if (!daSelezione) righe = righe.filter(r => ePronta(r) || ePerFacebook(r));
-    if (!righe.length) { showToast("⚠ Nessuna azienda pronta: HubSpot ha già contatti o non l'ho potuto leggere (vedi il log)"); return; }
+    if (!righe.length) { showToast(messaggioNessunaPronta(lettura)); return; }
     const esito = smistaCercaPersone(righe, {
       regolaScraper: ePronta, regolaFacebook: ePerFacebook, codaScraper,
       contattiNostri: az => nostriContattiRef.current.get(az.id) || 0,
@@ -10118,7 +10198,9 @@ function App() {
     if (/^\d+$/.test(String(az.hubspot_id || ""))) {
       const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
       if (!base) { pushLog("error", `✕ ${az.nome}: agente non configurato, non posso chiedere a HubSpot`); return; }
-      const l = (await leggiContattiHubspot(base, sbBearer(), [az.hubspot_id])).get(String(az.hubspot_id));
+      const lette = await leggiContattiHubspot(base, sbBearer(), [az.hubspot_id]);
+      if (lette.accessoRifiutato) { pushLog("error", `✕ ${az.nome}: accesso scaduto, l'agente ha rifiutato il login (401) — non creo l'Info`); showToast(TOAST_ACCESSO_SCADUTO); return; }
+      const l = lette.get(String(az.hubspot_id));
       if (!l || !l.letta) { pushLog("warn", `⚠ ${az.nome}: HubSpot non letto (${l ? l.motivo : "nessuna risposta"}): non creo l'Info`); return; }
       if (!l.trovata) { pushLog("warn", `⚠ ${az.nome}: su HubSpot l'azienda non esiste più (id ${az.hubspot_id}): non creo l'Info`); return; }
       if (l.contatti.length) { pushLog("info", `⬡ HubSpot ha già gente sua su ${az.nome}: Grizzly non ci va`); return; }
@@ -10218,6 +10300,11 @@ function App() {
   // Una cosa e' decidere CHI si puo' inviare, un'altra e' decidere QUANTI ne
   // parte da soli. Il primo e' un criterio, il secondo e' un ambito, e vanno
   // tenuti separati.
+  // ── SMONTAGGIO DEL MONITOR: INIZIO ──
+  // 22/12/2026: il monitor dell'invio (`pollTimer`) si ferma al primo giro dopo lo smontaggio di App (cambio utente).
+  const smontataRef = React.useRef(false);
+  useEffect(() => { smontataRef.current = false; return () => { smontataRef.current = true; }; }, []);
+  // ── SMONTAGGIO DEL MONITOR: FINE ──
   const avviaLemlist = async (soloQuesti = null) => {
     if (!await webhookPronto("cercaEmail", "Carica Contatti Trovati")) { pushLog("error","✕ Invio annullato"); return; }
     // Fetcha i dettagli completi dei contatti selezionati da Supabase
@@ -10433,9 +10520,14 @@ function App() {
       const descrivi = r => `${r.nome_completo || r.email || "(senza nome)"} — ${r.companies?.nome || "?"} (lanciato il ${quando(r.invio_lanciato_il)})`;
       let scelta = "fuori";   // l'auto-invio non chiede: nessuno guarda, e rimandare e' cio' che il 21/12 ha fatto il danno
       if (Array.isArray(soloQuesti)) {
-        pushAttenzioneGruppo(
-          `✋ ${inVolo.length} contatt${inVolo.length===1?"o non rimandato":"i non rimandati"} dall'auto-invio: lanciat${inVolo.length===1?"o":"i"} e non ancora arrivat${inVolo.length===1?"o":"i"} (controlla che lo scenario 3 sia acceso)`,
-          inVolo.slice(0, 20).map(r => `   · ${descrivi(r)}`));
+        // In attenzione solo i lanci fermi: quelli di pochi minuti fa stanno ancora arrivando (vedi `lanciatoDaPoco`).
+        const adesso = Date.now();
+        const recenti = inVolo.filter(r => lanciatoDaPoco(r, adesso));
+        const fermi = inVolo.filter(r => !lanciatoDaPoco(r, adesso));
+        if (recenti.length) pushLog("info", `⬡ ${recenti.length} contatt${recenti.length===1?"o già partito":"i già partiti"} da pochi minuti: ${recenti.length===1?"può":"possono"} essere ancora in lavorazione su Make, l'auto-invio non ${recenti.length===1?"lo":"li"} rimanda. Se fra 10 minuti non ${recenti.length===1?"risulta inviato":"risultano inviati"}, controlla lo scenario 3`);
+        if (fermi.length) pushAttenzioneGruppo(
+          `✋ ${fermi.length} contatt${fermi.length===1?"o non rimandato":"i non rimandati"} dall'auto-invio: lanciat${fermi.length===1?"o":"i"} e non ancora arrivat${fermi.length===1?"o":"i"} (controlla che lo scenario 3 sia acceso)`,
+          fermi.slice(0, 20).map(r => `   · ${descrivi(r)}`));
       } else {
         const esempi = inVolo.slice(0, 6).map(r => `· ${descrivi(r)}`).join("\n");
         const altri = inVolo.length > 6 ? `\n· …e altr${inVolo.length-6===1?"o":"i"} ${inVolo.length-6}` : "";
@@ -10746,6 +10838,7 @@ function App() {
     let ultimeRighe = [];
     pushLog("info", `⏳ Monitoraggio avanzamento ${contactIds.length} contatti...`);
     const pollTimer = setInterval(async () => {
+      if (smontataRef.current) { clearInterval(pollTimer); return; }
       attempts++;
       if (attempts > maxAttempts) {
         clearInterval(pollTimer);
@@ -10992,10 +11085,20 @@ function App() {
     // Dopo un minuto di silenzio la si abbassa, ma dicendolo.
     let muto = 0;
     const MUTO_MAX = 12; // 12 x 5s = 1 minuto
+    // 22/12/2026: da usciti l'agente risponde 401. Non e' un agente che tace: il poll resta vivo e la sicura alzata, la ricerca va avanti di la'.
+    // La sessione si rilegge a ogni giro (`leggiSessione`, localStorage), mai da una chiusura.
+    let avvisatoAccesso = false;
+    const senzaAccesso = (status) => {
+      if (status !== 401 && leggiSessione()?.access_token) return false;
+      muto = 0;
+      if (!avvisatoAccesso) { avvisatoAccesso = true; pushLog("warn", "⬡ accesso scaduto: rientra, la ricerca prosegue sull'agente"); }
+      return true;
+    };
     emailPersonaPollRef.current = setInterval(async () => {
       try {
         const r = await chiamaAgente(base, "/email-persona/stato");
         if (!r.ok) {
+          if (senzaAccesso(r.status)) return;
           if (++muto >= MUTO_MAX) {
             clearInterval(emailPersonaPollRef.current); emailPersonaPollRef.current = null;
             ricercaEmailInCorsoRef.current = false;
@@ -11004,7 +11107,10 @@ function App() {
           }
           return;
         }
-        muto = 0;
+        // Lo stato dell'agente si legge anche da usciti (200): chiudere qui rileggerebbe i contatti senza login, 0 righe, e il lotto resterebbe fermo
+        // senza avviso. Si aspetta il rientro.
+        if (senzaAccesso(r.status)) return;
+        muto = 0; avvisatoAccesso = false;
         const sj = await r.json();
         const u = sj?.ultimo_run || {};
         if (sj.in_corso) {
@@ -11061,6 +11167,7 @@ function App() {
         // L'agente puo' riavviarsi: si riprova al giro dopo. Ma se tace troppo
         // a lungo vale la stessa regola di sopra — meglio una sicura abbassata
         // con un avviso che una alzata per sempre senza che nessuno lo sappia.
+        if (senzaAccesso()) return;
         if (++muto >= MUTO_MAX) {
           clearInterval(emailPersonaPollRef.current); emailPersonaPollRef.current = null;
           ricercaEmailInCorsoRef.current = false;
@@ -11436,7 +11543,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.1</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.2</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -11447,14 +11554,14 @@ function App() {
             {[
               {key:"aziende",label:"Aziende"},
               {key:"persone",label:"Persone"},
-              {key:"revisione",label:"Da guardare",badge:(codeQueue.urlAmbigue?.length||0)+(codeQueue.siti?.length||0)+(profiliCoda.rows.length)+(classifReview.loaded?classifReview.rows.filter(daDecidere).length:(queueCounts.classifDaRevedere||0))+(queueCounts.facebookDaDecidere||0),
+              {key:"revisione",label:"Da guardare",badge:badgeDaGuardare(Object.values({...badgeLinguette(false), referto:0})),
                titolo:"Da guardare: Facebook da decidere + URL ambigui + siti mancanti + profili personali + classificazioni da decidere"}
             ].map((t,i)=>{
               const active = tab===t.key;
               return (
                 <button key={i} className="tab-desktop" title={t.titolo} onClick={()=>t.key==="revisione"?apriDaGuardare():setTab(t.key)} style={{background:"none",border:"none",cursor:"pointer",padding:"0 14px",display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,color:active?C.textHi:C.muted,borderBottom:active?`2px solid ${C.accent}`:"2px solid transparent",marginBottom:-1,transition:"color 0.15s",flexShrink:0,whiteSpace:"nowrap"}}>
                   {t.label}
-                  {t.badge>0&&<span style={{background:C.orange,color:"#07090f",borderRadius:8,fontSize:9,fontWeight:700,padding:"1px 5px",minWidth:16,textAlign:"center"}}>{t.badge}</span>}
+                  {(t.badge>0||t.badge===null)&&<span style={{background:t.badge===null?C.border:C.orange,color:t.badge===null?C.muted:"#07090f",borderRadius:8,fontSize:9,fontWeight:700,padding:"1px 5px",minWidth:16,textAlign:"center"}}>{t.badge===null?"—":t.badge}</span>}
                 </button>
               );
             })}
@@ -11665,8 +11772,8 @@ function App() {
               <div style={{display:"flex",gap:8,alignItems:"stretch",flexWrap:"wrap"}}>
                 <div style={{border:`1px solid ${C.border}`,borderRadius:6,padding:"4px 5px 5px",background:C.surface,display:"flex",flexDirection:"column",gap:1,flex:"0 1 150px"}}>
                   <div style={{fontSize:9,color:C.muted,textTransform:"uppercase",letterSpacing:".06em",paddingLeft:3}}>Riserva</div>
-                  {riga("scraper","pronte Scraper",b.riserva.scraper, b.riserva.scraper===null ? (queueCounts.codaScraperIds instanceof Set ? nonContabile : "Non ho potuto leggere la coda dello Scraper: senza non so quali pronte sono gia' in coda. Premi ⟳ Aggiorna.")
-                    : "Aziende pronte per lo Scraper (regola «Pronte per lo Scraper») non ancora in coda Scraper. Clic: scheda Aziende col filtro.")}
+                  {riga("scraper","pronte LinkedIn",b.riserva.scraper, b.riserva.scraper===null ? (queueCounts.codaScraperIds instanceof Set ? nonContabile : "Non ho potuto leggere la coda dello Scraper: senza non so quali pronte sono gia' in coda. Premi ⟳ Aggiorna.")
+                    : "Aziende pronte per LinkedIn (regola «Pronte per LinkedIn») non ancora in coda Scraper. Clic: scheda Aziende col filtro.")}
                   {riga("facebook","pronte Facebook",b.riserva.facebook, b.riserva.facebook===null ? nonContabile
                     : "Aziende pronte per Facebook (regola «Pronte per Facebook») non ancora in coda Facebook. Clic: scheda Aziende col filtro.")}
                 </div>
@@ -12142,7 +12249,7 @@ function App() {
                           // e' se HubSpot l'ha gia' ricevuto. Verificato sul
                           // blueprint dello scenario 1 il 22/10/2026.
                           {k:"linkedin_ok",      label:"LinkedIn ok",        col:"#10b981",
-                           desc:"Pagina LinkedIn decisa E già sincronizzata su HubSpot. Lo Scraper lavora solo quelle in «Pronte per lo Scraper»: le altre su HubSpot hanno già gente o sono oltre «lead», e restano qui."},
+                           desc:"Pagina LinkedIn decisa E già sincronizzata su HubSpot. Lo Scraper lavora solo quelle in «Pronte per LinkedIn»: le altre su HubSpot hanno già gente o sono oltre «lead», e restano qui."},
                           {k:"linkedin_upd",     label:"LinkedIn da sincronizzare", col:"#38bdf8",
                            desc:"Pagina LinkedIn decisa, ma non ancora arrivata su HubSpot: ci va al prossimo giro di sincronizzazione, e poi diventa «LinkedIn ok». Può averla scelta verify() da sola o una persona nello strumento di revisione — questo stato NON distingue i due casi."},
                           {k:"linkedin_ko",      label:"LinkedIn KO",        col:"#f87171",
@@ -12263,7 +12370,7 @@ function App() {
                                               non distingue «non ce n'e' nessuna» da «non l'ho
                                               contato». Il 19/11 Alberto ha chiesto proprio
                                               «non leggo il numero» — e la risposta era zero. */}
-                                          ⧉ Pronte per lo Scraper <span style={{opacity:n?1:0.5}}>({n})</span>
+                                          ⧉ Pronte per LinkedIn <span style={{opacity:n?1:0.5}}>({n})</span>
                                         </button>
                                       );
                                     })()}
@@ -13213,7 +13320,7 @@ function App() {
                         <div key={i} style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:6,padding:"8px 10px",textAlign:"center"}}>
                           <div style={{fontSize:9,fontWeight:700,letterSpacing:"0.08em",color:C.muted,textTransform:"uppercase",marginBottom:4}}>{k.label}</div>
                           <div style={{fontSize:18,fontWeight:700,color:k.val===null?C.muted:k.color,lineHeight:1}}>
-                            {k.val===null ? <div className="skeleton" style={{width:22,height:18,margin:"0 auto"}}/> : k.val}
+                            {k.val===null ? (queueCounts.loaded ? "—" : <div className="skeleton" style={{width:22,height:18,margin:"0 auto"}}/>) : k.val}
                           </div>
                         </div>
                       ))}
@@ -13236,7 +13343,7 @@ function App() {
                             <div style={{fontSize:8,color:C.muted,opacity:0.7}}>{k.sub}</div>
                           </div>
                           <div style={{fontSize:18,fontWeight:700,color:k.val===null?C.muted:k.color,lineHeight:1}}>
-                            {k.val===null ? <div className="skeleton" style={{width:22,height:18}}/> : k.val}
+                            {k.val===null ? (queueCounts.loaded ? "—" : <div className="skeleton" style={{width:22,height:18}}/>) : k.val}
                           </div>
                         </div>
                       ))}
@@ -13987,7 +14094,7 @@ function App() {
             setCodeQueue(q=>({...q,loading:true}));
             loadCodeQueue().then(data=>{
               if(data) setCodeQueue({...data,loading:false,loaded:true});
-              else setCodeQueue(q=>({...q,loading:false}));
+              else setCodeQueue(q=>({...q,loading:false,errore:true}));
             });
           };
 
@@ -14262,6 +14369,7 @@ function App() {
           );
 
           const canRilancia = codeQueue.rilanciaReady;
+          const numeri = badgeLinguette();   // numeri o null (non letto): una regola sola per linguette, scheda e apertura
           const classificaBusy = fasi.find(f=>f.id==='classifica')?.stato==='in_corso';
 
           return (
@@ -14283,16 +14391,16 @@ function App() {
                 <BottoneAiuto cap={codeSubTab==='facebook'?"facebook":"daguardare"} apri={apriManuale} style={{position:"relative",zIndex:21,order:99,marginLeft:"auto"}}/>
                 {[
                   // v7.4 (decisione 12 di Alberto): il primo cassetto e' Facebook. Il numero e' quello del server (lo stesso della barra e di Altro).
-                  {key:"siti_mancanti", icon:"🌐", label:"Siti Mancanti", badge:codeQueue.siti?.length||0},
-                  {key:"classificazione", icon:"🏷", label:"Classificazioni", badge:classifReview.loaded?classifReview.rows.filter(daDecidere).length:(queueCounts.classifDaRevedere||0)},
+                  {key:"siti_mancanti", icon:"🌐", label:"Siti Mancanti", badge:numeri.siti_mancanti},
+                  {key:"classificazione", icon:"🏷", label:"Classificazioni", badge:classifReview.loaded?classifReview.rows.filter(daDecidere).length:queueCounts.classifDaRevedere},
                   // 18/12/2026 — Alberto: «URL Ambigui» si chiama «LinkedIn» (e' la coda delle pagine
                   // LinkedIn incerte) e Facebook viene subito dopo: le due strade per trovare la gente.
-                  {key:"url_ambigui", icon:"🔗", label:"LinkedIn", badge:codeQueue.urlAmbigue?.length||0},
-                  {key:"facebook", icon:"📘", label:"Facebook", badge:queueCounts.facebookDaDecidere||0},
-                  {key:"profili", icon:"👤", label:"Profili personali", badge:profiliCoda.rows.length},
+                  {key:"url_ambigui", icon:"🔗", label:"LinkedIn", badge:numeri.url_ambigui},
+                  {key:"facebook", icon:"📘", label:"Facebook", badge:numeri.facebook},
+                  {key:"profili", icon:"👤", label:"Profili personali", badge:numeri.profili},
                   // 18/12/2026 (v7.7): ultima linguetta. Il numero e' l'esito dell'ultimo referto completo di questa sessione, «—» se non
                   // e' ancora girato o non ha potuto girare (null non e' zero); fuori dal badge di «Da guardare» e da «Altro», come la casella «Referto».
-                  {key:"referto", icon:"📋", label:"Referto", badge:badgeLinguette().referto, sempre:true},
+                  {key:"referto", icon:"📋", label:"Referto", badge:numeri.referto, sempre:true},
                 ].map(st=>{
                   const active = codeSubTab===st.key;
                   return (
@@ -14302,7 +14410,7 @@ function App() {
                         background: active?"linear-gradient(135deg,#2563eb,#3b82f6)":"rgba(37,99,235,0.10)",
                         transition:"all 0.15s"}}>
                       <span>{st.icon}</span>{st.label}
-                      {(st.sempre ? true : st.badge>0)&&<span style={{background:"rgba(0,0,0,0.25)",borderRadius:8,fontSize:9,fontWeight:700,padding:"1px 5px",minWidth:14,textAlign:"center"}}>{st.badge===null?"—":st.badge}</span>}
+                      {(st.sempre || st.badge>0 || st.badge===null)&&<span style={{background:"rgba(0,0,0,0.25)",borderRadius:8,fontSize:9,fontWeight:700,padding:"1px 5px",minWidth:14,textAlign:"center",color:st.badge===null?C.muted:undefined}}>{st.badge===null?"—":st.badge}</span>}
                     </button>
                   );
                 })}
@@ -14574,10 +14682,13 @@ function App() {
                 </div>
               )}
 
+              {codeQueue.errore&&(codeSubTab==='siti_mancanti'||codeSubTab==='url_ambigui')&&(
+                <div style={{padding:"8px 16px",fontSize:11,color:C.orange}}>⚠ Non ho potuto leggere la coda: {codeQueue.loaded?"quello che vedi è dell'ultima lettura riuscita":"non so quante righe ci siano"}. Riprovo da solo.</div>
+              )}
               {codeSubTab==='url_ambigui'&&(
                 <div style={{flex:1,minHeight:0,display:"flex",flexDirection:"column"}}>
                   {!sbReady&&<div style={{padding:24,textAlign:"center",color:C.muted,fontSize:12}}>⚡ Configura Supabase in Impostazioni</div>}
-                  {sbReady&&codeQueue.urlAmbigue.length===0&&codeQueue.loaded&&(
+                  {sbReady&&codeQueue.urlAmbigue.length===0&&codeQueue.loaded&&!codeQueue.errore&&(
                     <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:12}}>
                       <div style={{fontSize:28}}>✓</div>
                       <div style={{fontSize:14,fontWeight:600,color:C.green}}>Nessun URL ambiguo</div>
@@ -14806,7 +14917,7 @@ function App() {
                   ⚡ Configura Supabase in Impostazioni per usare le code di revisione
                 </div>
               )}
-              {sbReady&&codeQueue.loaded&&codeQueue.siti.length===0&&(
+              {sbReady&&codeQueue.loaded&&!codeQueue.errore&&codeQueue.siti.length===0&&(
                 <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:12}}>
                   <div style={{fontSize:28}}>✓</div>
                   <div style={{fontSize:14,fontWeight:600,color:C.green}}>Nessun sito mancante</div>
