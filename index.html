@@ -621,7 +621,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "8.8";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "8.9";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -2411,7 +2411,7 @@ const PASSI_PERSONE = [
 ];
 const PASSO_FERMI = {k:"fermi", nome:"Fermi", riga:"scartati · invio fallito · già su HubSpot", col:"#94a3b8"};
 // Cassetto a parte come Fermi (21/12/2026): chi e' pronto ma l'azienda non e' ancora su HubSpot. Non e' un passo del lavoro di Alberto: non c'e' niente da fare, aspetta.
-const PASSO_AZIENDA = {k:"azienda", nome:"Aspettano l'azienda", riga:"l'azienda non è ancora su HubSpot: partono da soli quando arriva", col:"#f59e0b"};
+const PASSO_AZIENDA = {k:"azienda", nome:"Aspettano l'azienda", riga:"l'azienda non è ancora su HubSpot: quando arriva passano in «Pronti», poi li mandi tu", col:"#f59e0b"};
 // Specchio JS della quarta clausola di `CONTATTI_PRONTI` (`companies.hubspot_id=neq.`: ne' NULL ne' stringa vuota, come `email.neq.`; il blocco
 // «SENZA hubspot_id» di `avviaLemlist` taglia con `.trim()`, quindi anche gli spazi contano come «vuoto»).
 // TRE ESITI: true = l'azienda non ha l'id · false = ce l'ha · null = non posso controllare (azienda non in memoria).
@@ -2493,6 +2493,19 @@ const dividiInVolo = (righe) => {
 // La prenotazione: passa solo chi non e' stato timbrato DOPO la nostra lettura (`lettoIl`), cioe' da un altro clic o da un'altra scheda.
 const filtroPrenotazione = (lettoIl) => `or=(invio_lanciato_il.is.null,invio_lanciato_il.lte.${lettoIl})`;
 // ── INVIO IN VOLO: FINE
+
+// ── SENZA SELEZIONE: INIZIO
+// 22/12/2026: «manda tutti i pronti» non deve spedire chi ha il ⚠. TRE ESITI: letto e senza ⚠ parte; col ⚠ resta fuori; riga non in
+// memoria = il ⚠ non si puo' controllare, resta fuori e si conta a parte (assenza di prova non e' prova di assenza).
+const smistaProntiSenzaSelezione = (ids, rigaDi, daGuardare) => {
+  const esito = {manda: [], daGuardare: [], nonLetti: []};
+  for (const id of ids) {
+    const riga = rigaDi(id);
+    (!riga ? esito.nonLetti : daGuardare(riga) ? esito.daGuardare : esito.manda).push(id);
+  }
+  return esito;
+};
+// ── SENZA SELEZIONE: FINE
 
 const ricercaSito = (az) => {
   const pezzi = [az?.nome, az?.citta, az?.partita_iva]
@@ -3584,6 +3597,7 @@ function App() {
   const riclassificaSceltaRef = React.useRef(0); // quante aziende sta riclassificando 🏷 Classifica (0 = giro normale)
   const lemlistHadContactsRef   = React.useRef(false); // evita auto-complete prima che l'extension carichi i contatti
   const lemlistAutoFiredRef     = React.useRef(false); // guard anti-doppio-lancio avviaLemlist automatico
+  const autoInvioTrattenutoRef  = React.useRef(false); // 22/12: invio fermato dalla pausa, da rileggere a «Riprendi»
   // v5.21 — vero finche' l'agente sta cercando le email. L'auto-invio non puo'
   // partire finche' e' alzata: il 14 ottobre 2026 e' partito su 1 contatto di 6
   // mentre la ricerca stava ancora girando, e i 5 trovati dopo non sono mai
@@ -6061,6 +6075,9 @@ function App() {
     // contatti messi in coda dopo restano fermi per sempre, senza che nulla lo
     // segnali. `avviaLemlist` prende solo email_trovata/email_non_trovata,
     // quindi chi e' gia' "inviato" non viene ripreso.
+    // 22/12/2026: da qui la situazione e' valutata, quindi «trattenuto dalla pausa» torna falso; lo rialza solo il ramo pausa qui sotto.
+    const giaTrattenuto = autoInvioTrattenutoRef.current;   // per scriverlo nel log una volta sola
+    autoInvioTrattenutoRef.current = false;
     if (inCoda > 0) lemlistAutoFiredRef.current = false;
     if (lemlistAutoFiredRef.current) return;
     if (pronti > 0 && inCoda === 0) {
@@ -6098,6 +6115,16 @@ function App() {
           pushLog("warn", "⬡ Ricerca conclusa, ma non so su quali contatti: l'auto-invio non parte. Selezionali e invia a mano.");
         }
         return;
+      }
+      // 22/12/2026: LA PAUSA FERMA ANCHE L'AUTO-INVIO (prima, a ricerca finita, la posta partiva lo stesso). La guardia
+      // `lemlistAutoFiredRef` NON si alza: alla ripresa lo stesso lotto deve poter partire.
+      if (pausaTuttoRef.current) {
+        const n = rows.filter(r => lotto.includes(r.id) && (r.stato === "email_trovata" || r.stato === "email_non_trovata")).length;
+        if (n) {
+          autoInvioTrattenutoRef.current = true;
+          if (!giaTrattenuto) pushLog("warn", `⏸ Ricerca email finita, ma Grizzly è in pausa: ${n} contatt${n===1?"o non parte":"i non partono"}. Premi Riprendi e part${n===1?"e":"ono"}, oppure manda${n===1?"lo":"li"} tu.`);
+          return;
+        }
       }
       // v5.25 — l'auto-invio NON tocca le aziende oltre `lead`.
       //
@@ -6137,6 +6164,18 @@ function App() {
         pushLog("info", `⬡ Altri ${esclusi} contatti sono pronti ma NON fanno parte di questa ricerca: restano fermi, inviali tu quando vuoi`);
       }
       avviaLemlist(daInviare);
+    }
+  };
+
+  // 22/12/2026: alla ripresa la rilettura va forzata. Il giro silenzioso esce subito se l'impronta non e' cambiata (e in pausa non cambia
+  // niente), quindi il lotto trattenuto non ripartirebbe mai.
+  const riprendiAutoInvio = async () => {
+    if (!autoInvioTrattenutoRef.current) return;
+    improntaContattiRef.current = null;
+    await fetchContattiRunSilent();
+    // Ancora trattenuto a ripresa avvenuta = non ho potuto rileggere. Con una ricerca nuova in corso o in pausa di nuovo, invece, e' normale.
+    if (autoInvioTrattenutoRef.current && !pausaTuttoRef.current && !ricercaEmailInCorsoRef.current) {
+      pushAttenzione("⚠ Non sono riuscito a rileggere i contatti: l'invio fermato dalla pausa non è partito. Selezionali e inviali a mano.");
     }
   };
 
@@ -8799,9 +8838,9 @@ function App() {
   };
 
   const deleteImportSelected = async () => {
-    const ids = importSelected.size > 0 ? [...importSelected] : importDati.rows.map(r=>r.id);
-    if (!ids.length) return;
-    const label = importSelected.size > 0 ? `${ids.length} aziende selezionate` : `tutte le ${ids.length} aziende`;
+    const ids = [...importSelected];
+    if (!ids.length) return;   // 22/12/2026: senza selezione non si cancella niente (prima: TUTTE le righe in tabella)
+    const label = `${ids.length} aziende selezionate`;
     if (!await customConfirm(`Eliminare ${label} dal database?`)) return;
     const {url:sbUrl, key:sbKey} = getSbCreds();
     if (!sbUrl || !sbKey) return;
@@ -9130,9 +9169,9 @@ function App() {
   };
 
   const deleteSelected = async () => {
-    const ids = contattiSelected.size > 0 ? [...contattiSelected] : contattiRun.rows.map(r=>r.id);
-    if (!ids.length) return;
-    const label = contattiSelected.size > 0 ? `${ids.length} contatti selezionati` : `tutti i ${ids.length} contatti`;
+    const ids = [...contattiSelected];
+    if (!ids.length) return;   // 22/12/2026: senza selezione non si cancella niente (prima: TUTTI i contatti in tabella)
+    const label = `${ids.length} contatti selezionati`;
     if (!await customConfirm(`Eliminare ${label}?`)) return;
     const {url:sbUrl, key:sbKey} = getSbCreds();
     if (!sbUrl || !sbKey) return;
@@ -9308,7 +9347,29 @@ function App() {
         const rows = await sbTutte(sbUrlF, {apikey:sbKeyF, Authorization:`Bearer ${sbBearer()}`},
           `contacts?select=${CONTATTI_PRONTI_SELECT}&${CONTATTI_PRONTI}&order=id.asc`);
         contactIds = rows.map(x=>x.id);
-      } catch(e) { contactIds = []; }
+      } catch(e) {
+        // 22/12/2026: «non ho letto» non e' «non ce n'e' nessuno».
+        pushLog("error", `✕ Invio annullato: non ho potuto leggere i contatti pronti, non ho inviato niente (${e.message})`);
+        showToast("✕ Contatti pronti non letti"); return;
+      }
+      // 22/12/2026: senza selezione i ⚠ restano fuori e si chiede conferma col numero.
+      if (contactIds.length) {
+        const memoria = new Map(contattiRun.rows.map(r => [r.id, r]));
+        const s = smistaProntiSenzaSelezione(contactIds, id => memoria.get(id), daGuardare);
+        const fuori = [
+          s.daGuardare.length ? `${s.daGuardare.length} con il ⚠ (guardali nel passo «Da guardare»)` : null,
+          s.nonLetti.length ? `${s.nonLetti.length} non letti in tabella, ⚠ non controllabile (scegli «Lavoro aperto» nel menu Run e riprova)` : null,
+        ].filter(Boolean).join("; ");
+        if (!s.manda.length) {
+          pushLog("warn", `⬡ Invio annullato: nessun contatto pronto può partire. Fuori: ${fuori}`);
+          showToast("⚠ Nessun contatto da inviare"); return;
+        }
+        const si = await customConfirm(
+          `Nessuna selezione: partono TUTTI i contatti pronti dell'archivio, ${s.manda.length}.\nParte posta a nome tuo.` +
+          (fuori ? `\n\nRestano fuori: ${fuori}.` : ""), {verde:true});
+        if (!si) { pushLog("warn", "⬡ Invio annullato"); return; }
+        contactIds = s.manda;
+      }
     }
     if (!contactIds.length) { pushLog("warn","⬡ Invio annullato: nessun contatto selezionato, e nessuno con l'email o in email_non_trovata"); showToast("⚠ Nessun contatto da processare"); return; }
     // Leggi dettagli completi per costruire il payload Make
@@ -10359,7 +10420,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.8</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.9</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -10438,10 +10499,11 @@ function App() {
                 ? "⏸ Sistema in pausa — nessun avvio automatico e nessun aggiornamento periodico. I pulsanti funzionano normalmente."
                 : "▶ Sistema ripreso — gli automatismi ripartono dal prossimo giro");
               showToast(attiva?"⏸ Tutto in pausa":"▶ Ripreso");
+              if (!attiva) riprendiAutoInvio();      // 22/12: l'auto-invio trattenuto dalla pausa
             }}
             title={pausaTutto
               ? "Riprendi: gli avvii automatici e gli aggiornamenti periodici tornano attivi"
-              : "Ferma ogni avvio automatico — classificatore, Phantom, HubSpot — e i refresh periodici della tabella. I pulsanti restano tutti funzionanti; quello che e' gia' partito prosegue."}
+              : "Ferma ogni avvio automatico — classificatore, Phantom, HubSpot, invio a HubSpot + Lemlist a ricerca email finita — e i refresh periodici della tabella. I pulsanti restano tutti funzionanti; quello che e' gia' partito prosegue."}
             style={{fontSize:11,fontWeight:700,padding:"4px 12px",borderRadius:5,cursor:"pointer",whiteSpace:"nowrap",
               background:pausaTutto?"rgba(248,113,113,0.18)":"rgba(148,163,184,0.10)",
               border:`1px solid ${pausaTutto?"rgba(248,113,113,0.55)":"rgba(148,163,184,0.25)"}`,
@@ -10990,8 +11052,8 @@ function App() {
                             })()}
                           </span>
                           <span aria-hidden="true" style={{alignSelf:"stretch",width:1,background:C.border,margin:"0 6px"}}/>
-                          <button onClick={deleteImportSelected} title="Cancella dall'archivio le aziende selezionate. ATTENZIONE: senza selezione cancella TUTTE le aziende caricate in tabella. Non si disfa; chiede conferma."
-                            style={{...BTN.base,...BTN.rosso,fontSize:10,padding:"2px 8px"}}>🗑 {importSelected.size>0?`Elimina (${importSelected.size})`:"Elimina"}</button>
+                          <button onClick={deleteImportSelected} disabled={!importSelected.size} title={importSelected.size ? "Cancella dall'archivio le aziende selezionate. Non si disfa; chiede conferma." : "Seleziona prima le righe da eliminare"}
+                            style={{...BTN.base,...(importSelected.size ? BTN.rosso : BTN.spento),cursor:importSelected.size?"pointer":"not-allowed",fontSize:10,padding:"2px 8px"}}>🗑 {importSelected.size>0?`Elimina (${importSelected.size})`:"Elimina"}</button>
                           <button onClick={()=>openImportDati(runStart)} style={{fontSize:10,color:C.accent,background:C.accentDim,border:`1px solid rgba(59,130,246,.3)`,borderRadius:3,padding:"2px 8px",cursor:"pointer"}}>⟳ Aggiorna</button>
                           <button onClick={()=>setImportFullscreen(f=>!f)} style={{fontSize:10,color:C.muted,background:"transparent",border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 8px",cursor:"pointer"}} title={importFullscreen?"Esci da schermo intero":"Schermo intero"}>{importFullscreen?"⤡":"⤢"}</button>
                         </div>
@@ -11625,7 +11687,8 @@ function App() {
                           <button onClick={()=>setSelezionaDaElenco({testo:"", esito:null, dove:"contatti"})}
                             title="Incolla un elenco di id contatto (da una query) e seleziona quelle righe"
                             style={{...BTN.base,...BTN.grigio}}>⌸ Da elenco</button>
-                          <button onClick={deleteSelected} style={{...BTN.base,...BTN.rosso}}>🗑 {contattiSelected.size>0?`Elimina (${contattiSelected.size})`:"Elimina"}</button>
+                          <button onClick={deleteSelected} disabled={!contattiSelected.size} title={contattiSelected.size ? "Cancella dall'archivio i contatti selezionati. Non si disfa; chiede conferma." : "Seleziona prima le righe da eliminare"}
+                            style={{...BTN.base,...(contattiSelected.size ? BTN.rosso : BTN.spento),cursor:contattiSelected.size?"pointer":"not-allowed"}}>🗑 {contattiSelected.size>0?`Elimina (${contattiSelected.size})`:"Elimina"}</button>
                           {/* 17/12/2026 (v7.2): «⧉ In coda email» e «▶ Avvia ricerca» sono spariti da qui. Al loro posto UN pulsante verde, «✉ Cerca email (N)», sotto il
                               passo «Da cercare email»: scrive la coda e lancia l'agente di fila (vedi `cercaEmailAUnTempo`). «▶ Riprendi la ricerca» sta sotto «In ricerca»,
                               il pulsante dell'invio a HubSpot + Lemlist sotto «Pronti». Il commento del 17/11 su perche' la coda sta nel database vale ancora: la coda
@@ -11709,9 +11772,9 @@ function App() {
                           );
                           if (k === "pronti") return (
                             /* Invio manuale a HubSpot + Lemlist. L'auto-invio copre il caso normale, ma senza un comando esplicito i contatti di un
-                               secondo giro restavano bloccati senza via d'uscita. Senza selezione manda tutti quelli in email_trovata/email_non_trovata;
+                               secondo giro restavano bloccati senza via d'uscita. Senza selezione manda tutti i pronti (senza ⚠, con conferma);
                                chi e' gia' "inviato" resta fuori. */
-                            <button onClick={avviaLemlist} title="Invia a HubSpot e Lemlist i contatti con ricerca email conclusa" style={{...BTN.base,...BTN.verde}}>⇪ Contatti a HubSpot + Lemlist{contattiSelected.size>0?` (${contattiSelected.size})`:""}</button>
+                            <button onClick={avviaLemlist} title="Invia a HubSpot e Lemlist i contatti selezionati. Senza selezione: tutti i pronti dell'archivio, esclusi i ⚠ e quelli non letti in tabella, dopo conferma." style={{...BTN.base,...BTN.verde}}>⇪ Contatti a HubSpot + Lemlist{contattiSelected.size>0?` (${contattiSelected.size})`:""}</button>
                           );
                           return null;
                         };
@@ -11892,9 +11955,9 @@ function App() {
                                                 if (!f) return null;
                                                 return f.linguetta
                                                   ? <button onClick={e=>{ e.stopPropagation(); setCodeSubTab(f.linguetta); setTab("revisione"); }}
-                                                      title={`L'azienda è ferma in «${f.testo}», senza id HubSpot: i contatti partono da soli quando l'azienda arriva su HubSpot. Clic: la linguetta di Da guardare dove la trovi.`}
+                                                      title={`L'azienda è ferma in «${f.testo}», senza id HubSpot: quando l'azienda arriva su HubSpot i contatti passano in «Pronti», poi li mandi tu. Clic: la linguetta di Da guardare dove la trovi.`}
                                                       style={{marginLeft:6,padding:"0 5px",fontSize:9,color:"#f59e0b",background:"transparent",border:"1px dashed rgba(245,158,11,0.5)",borderRadius:8,cursor:"pointer"}}>{f.testo}</button>
-                                                  : <span title="L'azienda non ha ancora l'id HubSpot: i contatti partono da soli quando arriva." style={{marginLeft:6,fontSize:9,color:"#f59e0b"}}>{f.testo}</span>;
+                                                  : <span title="L'azienda non ha ancora l'id HubSpot: quando arriva i contatti passano in «Pronti», poi li mandi tu." style={{marginLeft:6,fontSize:9,color:"#f59e0b"}}>{f.testo}</span>;
                                               })()}
                                             </td>
                                             <td style={{padding:"5px 8px",maxWidth:140,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} onClick={e=>e.stopPropagation()}>
