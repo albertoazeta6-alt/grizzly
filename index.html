@@ -608,7 +608,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "8.4";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "8.5";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1300,20 +1300,20 @@ const profiloPersonaleDi = az => {
 // Stati in cui l'azienda e' fuori da tutto: non si riapre da qui.
 const STATI_FUORI_DAI_PROFILI = ["esclusa","nogo","dati_insufficienti","hubspot_errore"];
 // HubSpot e' la legge: stessa regola delle «Pronte per lo Scraper» (12/11).
-// Su HubSpot nessuno, oppure solo i generici che gli abbiamo dato noi; e
-// nessuna persona nostra. `hs_contatti` NULL = «non si sa»: fuori.
-const inCodaProfiloPersonale = (az, personeNostre, contattiNostri) => {
+// Su HubSpot nessuno; e nessuna persona nostra.
+// 21/12/2026 (v8.5): il dato e' quello VIVO di HubSpot (`hsVivo`, letto dall'agente con `hubspotViviPer`), non la fotografia `hs_contatti` di
+// ottobre (nel 72% delle aziende diversa da HubSpot, misurato il 21/12: 2.849 su 3.965). `hsVivo`: true = HubSpot ha contatti (di chiunque, anche
+// quelli mandati da Grizzly: decisione di Alberto 21/12) → fuori; false = letto, zero contatti → puo' passare; null/undefined = non letto → fuori
+// («non letto» non e' «nessuno»).
+const inCodaProfiloPersonale = (az, personeNostre, contattiNostri, hsVivo) => {
   if (!profiloPersonaleDi(az)) return false;
   if (az.profilo_personale_visto_il) return false;
   if (STATI_FUORI_DAI_PROFILI.includes(az.stato)) return false;
   if (az.hs_lifecyclestage !== "lead") return false;
   if (personeNostre > 0) return false;
-  if (az.hs_contatti === null || az.hs_contatti === undefined) return false;
-  // Solo chi su HubSpot non aveva nessuno: il ramo «solo i generici nostri»
-  // e' sospeso il 3/12 (vedi prontaPerLoScraper — Andrea Tondelli doppione).
-  // Le 15 che restano sono state guardate su HubSpot lo stesso giorno: hanno
-  // solo il nostro generico, o niente.
-  return Number(az.hs_contatti) === 0;
+  // Solo chi su HubSpot non ha nessuno: il ramo «solo i generici nostri» e' sospeso il 3/12 (vedi prontaPerLoScraper — Andrea Tondelli doppione)
+  // e resta chiuso (Alberto, 21/12: un contatto mandato da Grizzly CONTA come gente di HubSpot).
+  return hsVivo === false;
 };
 // Creato il contatto, l'azienda «va avanti» come se lo Scraper avesse trovato
 // qualcuno — ma solo da stati di attesa o di vicolo cieco. `hubspot_sync`,
@@ -1331,9 +1331,12 @@ const inCodaProfiloPersonale = (az, personeNostre, contattiNostri) => {
 // fuori chi su HubSpot ha gente, e chi e' oltre «lead». Fuori chi ha gia'
 // contatti nostri. La STESSA regola sta nell'estensione (facebook.js): due
 // regole diverse darebbero due numeri che si contraddicono.
+// 21/12/2026 (v8.5): `hsVivo` = dato VIVO di HubSpot (vedi `inCodaProfiloPersonale`). ATTENZIONE, cambia un caso: con la fotografia `hs_contatti` NULL
+// valeva «si tiene» (come l'Info automatica); col dato vivo `null` = «non letto» = FUORI. Solo `false` (letto, zero contatti) lascia passare.
+// L'estensione (facebook.js:129) ha ancora la regola con la fotografia: va allineata dopo (non si tocca mentre lo scraper lavora).
 // Misurato l'11/12: 148 aziende.
 const STATI_FUORI_DA_FACEBOOK = ["esclusa","nogo","dati_insufficienti","hubspot_errore","url_ambigua"];
-const prontaPerFacebook = (az, contattiNostri) => {
+const prontaPerFacebook = (az, contattiNostri, hsVivo) => {
   if (!az) return false;
   if (az.facebook_visto_il) return false;                       // gia' guardata
   if ((az.email_generica || "").trim()) return false;           // l'email c'e' gia'
@@ -1341,8 +1344,7 @@ const prontaPerFacebook = (az, contattiNostri) => {
   if (/linkedin\.com\/company\//i.test(az.linkedin_url || "")) return false;  // la strada e' lo Scraper
   const stradeFinite = az.stato === "sito_mancante" || (!!az.sito_letto_il && !!az.phantom_esito_il);
   if (!stradeFinite) return false;
-  const hs = az.hs_contatti;
-  if (hs !== null && hs !== undefined && Number(hs) > 0) return false;
+  if (hsVivo !== false) return false;                           // HubSpot ha gente (true) o non l'ho letto (null): fuori
   if (az.hs_lifecyclestage && az.hs_lifecyclestage !== "lead") return false;
   if ((contattiNostri || 0) > 0) return false;
   return true;
@@ -1572,16 +1574,17 @@ const motivoNonPronta = (az, c) => {
   if (stato === "in_campagna") return "già in campagna";
   if (stato === "dati_insufficienti") return "dati insufficienti";
   if (stato === "hubspot_errore") return "errore HubSpot";
-  const hs = az.hs_contatti;
-  const hsNonNoto = hs === null || hs === undefined;                             // tre esiti: «non si sa» non e' «nessuno»
-  const hsHaContatti = !hsNonNoto && Number(hs) > 0;
+  // 21/12/2026 (v8.5): il dato e' `c.hsVivo` (HubSpot letto dall'agente), non la fotografia `hs_contatti`. Tre esiti: true = ha contatti, false = letto e zero,
+  // null/undefined = non ancora letto («non si sa» non e' «nessuno»). Solo `false` lascia passare, quindi qui `!== false` e' un ostacolo, sempre.
+  const hsHaContatti = c.hsVivo === true;
+  const hsNonNoto = c.hsVivo !== true && c.hsVivo !== false;
   const oltreLead = !!az.hs_lifecyclestage && az.hs_lifecyclestage !== "lead";
   if (haPaginaAzienda(az.linkedin_url)) {                                        // la strada sarebbe lo Scraper
     if (stato !== "linkedin_ok") return "pagina LinkedIn non ancora confermata";
     if (oltreLead) return "oltre lead su HubSpot";
     if (az.hs_lifecyclestage !== "lead") return "non risulta lead su HubSpot";
-    if (hsNonNoto) return "contatti su HubSpot non noti";
     if (hsHaContatti) return "HubSpot ha già contatti";
+    if (hsNonNoto) return "HubSpot non ancora letto";
     return "non pronta";
   }
   // niente pagina azienda: la strada sarebbe Facebook
@@ -1592,6 +1595,7 @@ const motivoNonPronta = (az, c) => {
   if (!stradeFinite) return "pagina LinkedIn mancante e ricerca automatica non finita";
   if (oltreLead) return "oltre lead su HubSpot";                                  // prima di «HubSpot ha già contatti»: e' il motivo piu' preciso (chi e' oltre lead ha quasi sempre anche contatti)
   if (hsHaContatti) return "HubSpot ha già contatti";
+  if (hsNonNoto) return "HubSpot non ancora letto";                               // Facebook: con la fotografia NULL passava, col dato vivo no
   if ((c.contattiNostri || 0) > 0) return "ha già contatti nostri";
   return "non pronta";
 };
@@ -1609,7 +1613,7 @@ const smistaCercaPersone = (righe, c) => {
     const pS = !!c.regolaScraper(az), pF = !!c.regolaFacebook(az);
     if (pS) scraper.push(az.id);
     else if (pF) facebook.push(az.id);
-    else salta(az, motivoNonPronta(az, {pronteScraper: false, pronteFacebook: false, contattiNostri: c.contattiNostri ? c.contattiNostri(az) : 0}));
+    else salta(az, motivoNonPronta(az, {pronteScraper: false, pronteFacebook: false, contattiNostri: c.contattiNostri ? c.contattiNostri(az) : 0, hsVivo: c.hsVivo ? c.hsVivo(az) : undefined}));
   }
   const conta = new Map();
   for (const s of saltate) conta.set(s.motivo, (conta.get(s.motivo) || 0) + 1);
@@ -1700,9 +1704,12 @@ const pulisciProfilo = url => {
 //     contano: «potrebbero esserci contatti diretti e mancare una info»
 //     (Alberto, 3/12). Nel giorno della regola erano 4 aziende cosi':
 //     REBA, MAGNETEC, ELEPONTIGGIA, BASAGNI;
-//   · HubSpot non ha gente sua (`hs_contatti` > 0 → fuori; e' la regola
-//     sopra tutte, e il referto la applica gia' dal 26/11). NULL = «non si
-//     sa»: si tiene, come fa il referto;
+//   · HubSpot non ha gente sua (e' la regola sopra tutte). 21/12/2026 (v8.5):
+//     il dato e' quello VIVO (`hsVivo`, letto dall'agente), non la fotografia
+//     `hs_contatti` di ottobre. true = HubSpot ha contatti (di chiunque, anche
+//     quelli mandati da Grizzly: Alberto 21/12) → fuori; false = letto, zero →
+//     passa; null/undefined = non letto → FUORI (con la fotografia NULL si
+//     teneva: col dato vivo «non letto» non e' «nessuno»);
 //   · non e' in uno stato terminale.
 // Il filtro PEC/segnaposto NON si ricopia qui: lo applica l'agente, che e'
 // l'unico posto dove la regola e' scritta.
@@ -1710,12 +1717,11 @@ const pulisciProfilo = url => {
 // dai filtri resta fuori dalla coda perche' la coda e' il lotto appena
 // classificato, non l'archivio: non torna a ogni giro.
 const STATI_SENZA_INFO = ["esclusa", "nogo", "dati_insufficienti", "hubspot_errore"];
-const daCercareInfo = az => {
+const daCercareInfo = (az, hsVivo) => {
   if (!az || !(az.email_generica || "").trim()) return false;
   if (STATI_SENZA_INFO.includes(az.stato)) return false;
   if ((az.contacts || []).some(c => c.tipo === "generico")) return false;
-  const hs = az.hs_contatti;
-  if (hs !== null && hs !== undefined && Number(hs) > 0) return false;
+  if (hsVivo !== false) return false;
   return true;
 };
 
@@ -1786,6 +1792,63 @@ async function leggiContattiHubspot(base, token, ids) {
   }
   return perId;
 }
+
+// ── HUBSPOT VIVO: INIZIO (v8.5, regole pure) ─────────────────────────────
+// 21/12/2026. Quattro regole (`prontaPerLoScraper`, `prontaPerFacebook`, `inCodaProfiloPersonale`, `daCercareInfo`) decidevano con `hs_contatti`, una fotografia di
+// ottobre: misurato il 21/12, in 2.849 aziende su 3.965 era diversa da HubSpot. Ora decidono col dato VIVO, letto dall'agente (`leggiContattiHubspot`).
+// REGOLA (Alberto, 21/12): un contatto mandato da Grizzly a HubSpot CONTA come gente di HubSpot. Quindi: ≥1 contatto (di chiunque) → true, fuori;
+// 0 contatti → false, puo' passare; non letta per QUALSIASI motivo → null, fuori. Tre esiti: «non letto» non e' mai «nessuno».
+// Caso vero del 21/12: CLOUDTEL SRL, `hs_contatti`=0 nella fotografia ma HubSpot vivo ha contatti → la fotografia la faceva passare per lo Scraper.
+//
+// LA CACHE e' solo in memoria (una Map a livello di modulo, nessuna scrittura in archivio: la fotografia `hs_contatti` non si tocca) e dura 10 minuti: serve a
+// non rileggere fra il clic sul filtro e la partenza dello STESSO lavoro. Si tengono solo gli esiti sicuri (true/false): un `null` non si ricorda, cosi' un
+// secondo clic riprova. Chi DECIDE una partenza rilegge senza cache (`senzaCache`), poi scrive la lettura nuova.
+const HS_VIVO_VALIDITA_MS = 10 * 60 * 1000;
+const hsVivoCache = new Map();                       // hubspot_id (stringa) → {valore: true|false, il: ms}
+const idHubspotValido = az => /^\d+$/.test(String((az && az.hubspot_id) || ""));
+// Il dato vivo gia' letto di un'azienda: true/false se la lettura e' fresca, altrimenti null (= non so). Non fa nessuna chiamata.
+const hsVivoDi = (az, ora) => {
+  if (!idHubspotValido(az)) return null;
+  const e = hsVivoCache.get(String(az.hubspot_id));
+  if (!e) return null;
+  return ((ora === undefined ? Date.now() : ora) - e.il) < HS_VIVO_VALIDITA_MS ? e.valore : null;
+};
+// Chiede a HubSpot (via agente) quante persone ha ognuna delle aziende. Ritorna una Map id azienda GRIZZLY → true | false | null.
+// `opzioni.senzaCache`: rilegge tutte (partenza); `opzioni.ora`: l'ora in ms (per i collaudi). Non lancia mai: un errore e' `null` per tutti.
+async function hubspotViviPer(base, token, aziende, opzioni) {
+  const o = opzioni || {};
+  const ora = o.ora === undefined ? Date.now() : o.ora;
+  const esito = new Map();
+  const daLeggere = [];
+  for (const az of (aziende || [])) {
+    if (!az) continue;
+    if (!idHubspotValido(az)) { esito.set(az.id, null); continue; }                       // niente id = niente chiamata, non letta
+    const e = hsVivoCache.get(String(az.hubspot_id));
+    if (!o.senzaCache && e && (ora - e.il) < HS_VIVO_VALIDITA_MS) { esito.set(az.id, e.valore); continue; }
+    daLeggere.push(az);
+  }
+  if (!daLeggere.length) return esito;
+  let lette;
+  try { lette = await leggiContattiHubspot(base, token, daLeggere.map(a => String(a.hubspot_id))); }
+  catch (e) { lette = new Map(); }
+  for (const az of daLeggere) {
+    const l = lette.get(String(az.hubspot_id));
+    if (!l || !l.letta || !l.trovata) { esito.set(az.id, null); continue; }                // risposta non 200, `non_letti`, troncata, azienda sparita da HubSpot: non letta
+    const valore = (l.contatti || []).length > 0;
+    hsVivoCache.set(String(az.hubspot_id), {valore, il: ora});
+    esito.set(az.id, valore);
+  }
+  return esito;
+}
+// La FOTOGRAFIA `hs_contatti` letta come i tre esiti del dato vivo (>0 true, 0 false, NULL null). Serve SOLO al referto, che non puo' chiamare HubSpot per 4.000
+// aziende: dove il dato vivo non c'e', la voce usa la fotografia e lo dice (vedi i controlli 5 e 9). Le quattro regole NON la usano.
+const hsDaFotografia = az => {
+  const h = az && az.hs_contatti;
+  if (h === null || h === undefined) return null;
+  return Number(h) > 0;
+};
+// ── HUBSPOT VIVO: FINE (regole pure)
+
 // ── REFERTO, TASTI DI REGOLA: FINE (regole pure)
 
 // LA PIPELINE E' OCCUPATA? — 3/12/2026.
@@ -2977,7 +3040,7 @@ function App() {
   // Un'azienda e' pronta quando tutte e quattro sono vere:
   //   1. stato = linkedin_ok        — la pagina LinkedIn e' stata verificata
   //   2. hs_lifecyclestage = lead   — su HubSpot NON e' una trattativa ne' un cliente
-  //   3. hs_contatti = 0            — nessuno l'ha ancora lavorata, nemmeno fuori da Grizzly
+  //   3. HubSpot ha 0 contatti      — nessuno l'ha ancora lavorata, nemmeno fuori da Grizzly (dal v8.5: dato VIVO letto dall'agente, non `hs_contatti`)
   //   4. non ha gia' contatti nostri in Supabase
   //
   // Le condizioni 2 e 3 esistono dal 15/10/2026: prima quel dato non c'era, e
@@ -3097,7 +3160,7 @@ function App() {
   // aziende con l'Info gia' inviata (es. G & G 3393, ALVE 4609). Ora si sa se e'
   // stata letta, e il tick ridisegna i conteggi quando arriva.
   const nostriContattiLettiRef = React.useRef(false);
-  const [, setMappaContattiTick] = useState(0);
+  const [mappaContattiTick, setMappaContattiTick] = useState(0);
   const nostriContattiRef = React.useRef(new Map());
   const nostrePersoneRef  = React.useRef(new Map());
 
@@ -3121,26 +3184,29 @@ function App() {
   // da `linkedin_ok` e diventa `contatti_trovati` o `nessuno_trovato`. La
   // seconda rete e' comunque qui — nessuna persona nostra in archivio — ed e'
   // una prova indipendente dallo stato.
+  // 21/12/2026 (v8.5): la regola riceve il dato VIVO di HubSpot (`hsVivoDi`: dalla cache di `hubspotViviPer`, nessuna chiamata qui; non letto = null = non pronta).
+  // `candidataScraper` e' la stessa regola con HubSpot lasciato passare (`false`): serve a sapere QUALI aziende chiedere a HubSpot, non decide niente.
   const ePronta = r => prontaPerLoScraper(r,
-    nostrePersoneRef.current.get(r.id) || 0, nostriContattiRef.current.get(r.id) || 0);
+    nostrePersoneRef.current.get(r.id) || 0, nostriContattiRef.current.get(r.id) || 0, hsVivoDi(r));
+  const candidataScraper = r => prontaPerLoScraper(r,
+    nostrePersoneRef.current.get(r.id) || 0, nostriContattiRef.current.get(r.id) || 0, false);
   // LA REGOLA, PURA — 25/11/2026. Prima stava solo dentro `ePronta`, legata ai
   // conteggi in memoria della tabella Aziende. Il referto (voce 9) ne aveva
   // bisogno anche lui, e usava al suo posto `stato === "linkedin_ok"`: cosi'
   // segnalava come «pagina storta che aspetta lo Scraper» 67 aziende su cui lo
   // Scraper non andra' MAI (su 1.134 in linkedin_ok, pronte erano 4). Una
   // regola, un posto: chi la chiama porta i suoi conteggi.
-  const prontaPerLoScraper = (r, personeNostre, contattiNostri) => {
+  // 21/12/2026 (v8.5): `hsVivo` e' il dato VIVO di HubSpot (vedi `inCodaProfiloPersonale`): true = ha contatti → fuori, false = letto e zero → pronta,
+  // null/undefined = non letto → fuori. La regola non legge piu' `hs_contatti` (fotografia di ottobre, diversa da HubSpot in 2.849 aziende su 3.965).
+  // Caso vero: CLOUDTEL SRL, `hs_contatti`=0 ma HubSpot vivo ha contatti → prima passava, ora no.
+  const prontaPerLoScraper = (r, personeNostre, contattiNostri, hsVivo) => {
     if (r.stato !== "linkedin_ok") return false;              // non ancora guardata
     if (r.hs_lifecyclestage !== "lead") return false;         // oltre lead: non si disturba
     if (!/linkedin\.com\/company\//i.test(r.linkedin_url || "")) return false;
-    // `hs_contatti` NULL significa "non si sa", non "nessuno": su alcune schede
-    // HubSpot non espone affatto num_associated_contacts. Senza questo controllo
-    // Number(null)===0 le farebbe passare per vergini — la stessa confusione fra
-    // zero e sconosciuto che ha prodotto meta' dei difetti di questa settimana.
-    if (r.hs_contatti === null || r.hs_contatti === undefined) return false;
-    const suHubspot = Number(r.hs_contatti);
-    if (suHubspot === 0) return true;                          // vergine: come prima
-    // SOSPESO il 3/12/2026, con l'«ok» di Alberto: il ramo «ha contatti su
+    // `null` e' «non so», non «nessuno»: la stessa confusione fra zero e sconosciuto ha prodotto meta' dei difetti del 12/11. Passa solo `false`.
+    if (hsVivo === false) return true;                         // HubSpot letto, nessun contatto
+    // IL RAMO «generici nostri» RESTA CHIUSO (decisione di Alberto, 21/12/2026: un contatto mandato da Grizzly CONTA come gente di HubSpot, quindi
+    // ≥1 contatto su HubSpot = fuori, di chiunque sia). Storia del 3/12/2026, con l'«ok» di Alberto: il ramo «ha contatti su
     // HubSpot, ma sono solo i generici che gli abbiamo dato noi» confrontava
     // `hs_contatti` — FOTOGRAFIA DEL 15/10 — con i contatti nostri di OGGI.
     // Un generico mandato dopo il 15/10 «pareggiava» la persona che HubSpot
@@ -3148,13 +3214,12 @@ function App() {
     // Tondelli, su HubSpot dal 03/2025; 1 generico nostro del 26/10) → la coda
     // Profili personali, che usava questa stessa regola, ha creato un doppione.
     // Misurato su HubSpot quel giorno: in 6 delle 15 aziende di quella coda
-    // con hs_contatti ≥ 1 HubSpot aveva una persona sua. Finche' non si sa CHI
-    // sono i contatti di HubSpot (dato aggiornato, non la fotografia), passa
-    // solo chi su HubSpot non aveva nessuno.
+    // con hs_contatti ≥ 1 HubSpot aveva una persona sua. Passa solo chi su HubSpot non ha nessuno.
     return false;
   };
 
-  const ePerFacebook = r => prontaPerFacebook(r, nostriContattiRef.current.get(r.id) || 0);
+  const ePerFacebook = r => prontaPerFacebook(r, nostriContattiRef.current.get(r.id) || 0, hsVivoDi(r));
+  const candidataFacebook = r => prontaPerFacebook(r, nostriContattiRef.current.get(r.id) || 0, false);
   const applicaFiltriImport = rows => (rows||[]).filter(r =>
     (!importPronteScraper || ePronta(r)) &&
     (!importPronteFacebook || ePerFacebook(r)) &&
@@ -3164,6 +3229,54 @@ function App() {
     (!importConfFilter    || (importConfFilter    === "__vuoto__" ? !r.settore_confidenza : r.settore_confidenza === importConfFilter)) &&
     cercaInRiga(r, importSearch)
   );
+
+  // ── HUBSPOT VIVO NEL COMPONENTE (v8.5, 21/12/2026) ────────────────────────────────────────────────────────────────────────────────────────────────────
+  // Le regole prendono il dato vivo da `hsVivoDi` (cache in memoria, nessuna chiamata). Questo pezzo e' l'UNICO che chiama HubSpot, e solo in tre momenti:
+  // al clic che accende «Pronte per lo Scraper» / «Pronte per Facebook» (effetto qui sotto, sulle sole CANDIDATE), alla coda Profili e all'Info automatica
+  // (`caricaProfiliPersonali`, `infoAutomatiche`), e alla PARTENZA (`cercaPersone`, `mettiInCodaFacebook`), dove si rilegge SENZA cache le sole aziende scelte.
+  // MAI a ogni disegno, MAI su timer. Misurato il 21/12: 855 candidate per lo Scraper (5 chiamate da 200, ~40 s), 106 per Facebook.
+  const [, setHsVivoTick] = useState(0);                         // fa ridisegnare la tabella quando la lettura arriva
+  const [hsVivoLettura, setHsVivoLettura] = useState(null);     // {perche, n} mentre si aspetta HubSpot, altrimenti null
+  // Una candidata e' leggibile solo se ha un id HubSpot: senza, nessuna chiamata puo' dirne qualcosa (e non passera' mai: `hsVivo` null).
+  const candidateDa = (righe, quali) => (righe || []).filter(r => idHubspotValido(r) && quali.some(q => q(r)));
+  const leggiVivoPer = async (aziende, {perche, senzaCache = false, nomi = false} = {}) => {
+    const lista = (aziende || []).filter(idHubspotValido);
+    if (!lista.length) return new Map();
+    const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
+    if (!base) { pushLog("warn", `⚠ ${perche}: agente non configurato, non posso chiedere a HubSpot (le aziende restano «non lette»)`); return new Map(); }
+    pushLog("info", `⬡ Chiedo a HubSpot ${lista.length} aziend${lista.length===1?"a":"e"}… (${perche})`);
+    setHsVivoLettura({perche, n: lista.length});
+    let m = new Map();
+    try { m = await hubspotViviPer(base, sbBearer(), lista, {senzaCache}); }
+    finally { setHsVivoLettura(null); setHsVivoTick(t => t + 1); }
+    const conta = {true: 0, false: 0, null: 0};
+    lista.forEach(a => { conta[String(m.has(a.id) ? m.get(a.id) : null)]++; });
+    pushLog(conta.null ? "warn" : "info", `⬡ HubSpot risponde: ${conta.false} senza contatti, ${conta.true} con contatti${conta.null ? `, ${conta.null} NON lette (restano fuori)` : ""}`);
+    if (nomi) {
+      // alla partenza: chi non parte lo si dice col nome e col motivo (cap a 15 nomi, il resto in una riga)
+      const fuori = lista.filter(a => m.get(a.id) !== false);
+      fuori.slice(0, 15).forEach(a => pushLog("warn", `⚠ ${a.nome}: non parte — ${m.get(a.id) === true ? "HubSpot ha già contatti" : "HubSpot non letto"}`));
+      if (fuori.length > 15) pushLog("warn", `⚠ …e altre ${fuori.length - 15} che non partono (HubSpot ha già contatti o non letto)`);
+    }
+    return m;
+  };
+  // Il clic che accende un filtro «Pronte per…»: quando la lista e' in memoria e i contatti nostri sono letti, si chiedono a HubSpot le sole candidate.
+  // `servitoRef` ricorda per quale combinazione si e' gia' letto: le righe che si ricaricano da sole (polling) NON rifanno la lettura. Spento il filtro,
+  // si dimentica: al clic dopo la cache (10 minuti) evita di richiedere le stesse aziende.
+  const hsVivoServitoRef = React.useRef(null);
+  useEffect(() => {
+    const scr = importPronteScraper, fb = importPronteFacebook;
+    if (!scr && !fb) { hsVivoServitoRef.current = null; return; }
+    if (importDati.loading || !(importDati.rows || []).length || !nostriContattiLettiRef.current) return;
+    const chiave = (scr ? "S" : "") + (fb ? "F" : "");
+    if (hsVivoServitoRef.current === chiave) return;
+    hsVivoServitoRef.current = chiave;
+    const cand = candidateDa(importDati.rows, [...(scr ? [candidataScraper] : []), ...(fb ? [candidataFacebook] : [])]);
+    if (cand.length) leggiVivoPer(cand, {perche: scr && fb ? "Pronte per Scraper e Facebook" : scr ? "Pronte per lo Scraper" : "Pronte per Facebook"});
+  }, [importPronteScraper, importPronteFacebook, importDati.loading, importDati.rows, mappaContattiTick]);
+  // Quante candidate non hanno ancora il dato vivo (null = non letto o scaduto). Serve ai numeri: «— (N da verificare)» e non uno zero finto.
+  const daVerificareVivo = (quali) => candidateDa(importDati.rows, quali).filter(r => hsVivoDi(r) === null).length;
+
   // Ricerca libera nei Leads. I campi utili sono altri rispetto alle aziende:
   // qui si cerca per persona, indirizzo o azienda di appartenenza.
   // ── I CONTATORI IN CIMA: APERTI O IN UNA RIGA ────────────────────────────
@@ -3717,21 +3830,27 @@ function App() {
       const filtro = "or=(linkedin_url.ilike.*linkedin.com/in/*,linkedin_url.ilike.*linkedin.com/pub/*,"
                    + "linkedin_url_pb.ilike.*linkedin.com/in/*,linkedin_url_pb.ilike.*linkedin.com/pub/*)";
       const r = await fetch(`${url}/rest/v1/companies?${filtro}&profilo_personale_visto_il=is.null`
-        + `&select=id,nome,stato,sito_web,citta,linkedin_url,linkedin_url_pb,hs_lifecyclestage,hs_contatti,profilo_personale_visto_il,contacts(tipo)`
+        + `&select=id,nome,stato,sito_web,citta,linkedin_url,linkedin_url_pb,hs_lifecyclestage,hubspot_id,profilo_personale_visto_il,contacts(tipo)`
         + `&order=nome.asc&limit=1000`, {headers:h});
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const righe = await r.json();
-      const inCoda = righe.filter(az => {
-        const c = az.contacts || [];
-        return inCodaProfiloPersonale(az, c.filter(x => x.tipo === "persona").length, c.length);
-      });
-      setProfiliCoda({rows:inCoda, loaded:true, loading:false, errore:null});
+      const nPers = az => (az.contacts || []).filter(x => x.tipo === "persona").length;
+      // v8.5 (21/12): HubSpot VIVO, non la fotografia `hs_contatti`. Prima le candidate (tutte le altre condizioni vere, HubSpot lasciato passare: oggi ~15),
+      // poi si chiede a HubSpot, poi si decide. Chi HubSpot non ha potuto dire (non letta) resta fuori e il caricamento lo dichiara: `errore` fa dire «—» alla barra.
+      const cand = righe.filter(az => inCodaProfiloPersonale(az, nPers(az), (az.contacts || []).length, false));   // senza id HubSpot leggiVivoPer non chiama: restano «non lette»
+      const vivo = cand.length ? await leggiVivoPer(cand, {perche: "Profili personali"}) : new Map();
+      const nonLette = cand.filter(az => !vivo.has(az.id) || vivo.get(az.id) === null).length;
+      const inCoda = righe.filter(az => inCodaProfiloPersonale(az, nPers(az), (az.contacts || []).length, vivo.has(az.id) ? vivo.get(az.id) : null));
+      setProfiliCoda({rows:inCoda, loaded:true, loading:false,
+        errore: nonLette ? `HubSpot non ha risposto per ${nonLette} aziend${nonLette===1?"a":"e"}: restano fuori dalla coda` : null});
     } catch (e) {
       // Tre esiti: «non ho potuto leggere» non e' «zero in coda».
       setProfiliCoda(s => ({...s, loading:false, errore:e.message}));
     }
   };
-  useEffect(() => { if (sbReady) caricaProfiliPersonali(); }, [sbReady]);
+  // v8.5 (21/12): la coda decide col dato vivo di HubSpot, quindi serve l'indirizzo dell'agente, che arriva con le impostazioni (dopo `sbReady`, che parte vero).
+  // Senza, la prima lettura direbbe «HubSpot non letto» a tutte: si aspetta l'indirizzo, e il numero resta «…» nel frattempo.
+  useEffect(() => { if (sbReady && sbSettings["azure_agent_url"]) caricaProfiliPersonali(); }, [sbReady, sbSettings["azure_agent_url"]]);
   useEffect(() => {
     if (tab === "revisione" && codeSubTab === "profili" && !profiliCoda.loading) caricaProfiliPersonali();
   }, [tab, codeSubTab]);
@@ -3836,6 +3955,15 @@ function App() {
       return;
     }
     const diDitta = comeDitta;
+    // PARTENZA (v8.5, 21/12): la coda e' stata calcolata col dato vivo di qualche minuto o ora fa; prima di creare il contatto si rilegge HubSpot SENZA cache per
+    // quest'azienda. Con contatti (true) o non letto (null) non si crea: la regola e' la stessa della coda (`inCodaProfiloPersonale`, solo `false` passa).
+    const vivo = await leggiVivoPer([az], {perche: `Crea contatto dal profilo (${az.nome})`, senzaCache: true});
+    if (vivo.get(az.id) !== false) {
+      const motivoStop = vivo.get(az.id) === true ? "HubSpot ha già contatti su quest'azienda" : "non ho potuto leggere HubSpot";
+      showToast(`⚠ Contatto non creato: ${motivoStop}`);
+      pushLog("warn", `👤 ${az.nome}: contatto non creato dal profilo personale — ${motivoStop}`);
+      return;
+    }
     const {url,key} = getSbCreds();
     const profilo = pulisciProfilo(profiloPersonaleDi(az));
     const r = await fetch(`${url}/rest/v1/contacts`, {
@@ -7456,7 +7584,11 @@ function App() {
       // l'indirizzo di una persona → solo «Svuota»; dominio diverso dal sito → guarda prima, decidi fra «Svuota» e «Cerca info»; altrimenti «Cerca info».
       const raccolteOrfane = (await sbTutte(url, h,
         "companies?select=id,nome,stato,email_generica,hs_contatti,sito_web,hubspot_id,contacts(tipo,nome_completo,cognome)&email_generica=not.is.null"))
-        .filter(daCercareInfo);
+        // 21/12/2026 (v8.5): la regola `daCercareInfo` ora vuole il dato VIVO di HubSpot, ma il referto NON chiama HubSpot per ~3.000 aziende (peso × frequenza). Qui il dato
+        // e' quello vivo SE GIA' LETTO di recente (`hsVivoDi`, dalla cache), altrimenti la FOTOGRAFIA `hs_contatti` (`hsDaFotografia`: >0 true, 0 false). Dove neanche la
+        // fotografia c'e' (NULL) la voce SEGNALA, come ha sempre fatto: e' un avviso, e un avviso mancato e' un pezzo perso. Dice di essere una fotografia (riga qui sotto):
+        // il tasto «✉ Cerca info» chiede a HubSpot PRIMA di creare, quindi un falso allarme costa un clic, non un invio sbagliato.
+        .filter(a => { const hs = hsVivoDi(a) ?? hsDaFotografia(a); return daCercareInfo(a, hs === null ? false : hs); });
       if (raccolteOrfane.length) {
         trovati++;
         const svuota = a => ({etichetta:"Svuota email raccolta", titoloTasto:"Toglie l'email raccolta dall'azienda (solo se e' ancora questa)",
@@ -7465,7 +7597,7 @@ function App() {
         const cerca = a => ({etichetta:"✉ Cerca info", titoloTasto:"Prima chiede a HubSpot; se non ha gente sua, crea l'Info", tipo:"cercaInfo",
           azienda:{id:a.id, nome:a.nome, hubspot_id:a.hubspot_id||null}});
         pushAttenzioneGruppo(
-          `📋 ${raccolteOrfane.length} aziende hanno un'email raccolta ma nessun contatto Info: per ogni riga c'è il tasto giusto («✉ Cerca info» o «Svuota email raccolta»)`,
+          `📋 ${raccolteOrfane.length} aziende hanno un'email raccolta ma nessun contatto Info: per ogni riga c'è il tasto giusto («✉ Cerca info» o «Svuota email raccolta»). Il conto usa la fotografia di HubSpot (`+"`hs_contatti`"+`) dove HubSpot non è stato letto da poco: «✉ Cerca info» chiede a HubSpot prima di creare`,
           raccolteOrfane.slice(0,10).map(a => {
             const m = motivoEmailRaccolta(a);
             const base = `   · ${a.nome||"?"} — ${a.email_generica}`;
@@ -7642,8 +7774,11 @@ function App() {
       // sono tutti arretrato accettato non ha piu' niente da dire.
       // 25/11: «aspetta lo Scraper» vuol dire PRONTA per lo Scraper, con la
       // stessa regola del filtro — non solo `linkedin_ok`.
+      // 21/12/2026 (v8.5): `prontaPerLoScraper` vuole il dato VIVO di HubSpot; il referto non chiama HubSpot per tutte le aziende con pagina. Usa il vivo se gia' letto
+      // di recente (`hsVivoDi`), altrimenti la FOTOGRAFIA `hs_contatti` (`hsDaFotografia`; NULL resta «non si sa» = non pronta, come prima). Qui «pronta» pesa solo un
+      // avviso gia' deciso da `paginaDiscorde`: il peso puo' essere un po' vecchio, la pagina storta no.
       const pesaAncora = (a) =>
-        prontaPerLoScraper(a, (a.contacts||[]).filter(c => c.tipo === "persona").length, (a.contacts||[]).length) ||
+        prontaPerLoScraper(a, (a.contacts||[]).filter(c => c.tipo === "persona").length, (a.contacts||[]).length, hsVivoDi(a) ?? hsDaFotografia(a)) ||
         (a.contacts||[]).some(c => c.tipo === "persona" && !c.arretrato_accettato_il && c.stato !== "scartato");
       const pagineStorte = conLinkedin.filter(a => paginaDiscorde(a) && pesaAncora(a));
       if (pagineStorte.length) {
@@ -7994,7 +8129,7 @@ function App() {
     }
     let righe;
     try {
-      const r = await fetch(`${sbUrl}/rest/v1/companies?select=id,nome,stato,email_generica,hs_contatti,contacts(tipo)&email_generica=not.is.null&${filtro}`,
+      const r = await fetch(`${sbUrl}/rest/v1/companies?select=id,nome,stato,email_generica,hubspot_id,contacts(tipo)&email_generica=not.is.null&${filtro}`,
         {headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`}});
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       righe = await r.json();
@@ -8002,8 +8137,13 @@ function App() {
       pushLog("warn", `⚠ Info dopo ${motivo}: non ho potuto leggere le aziende (${e.message}) — restano nel referto (voce 5)`);
       return;
     }
-    const ids = (righe||[]).filter(daCercareInfo).map(a => a.id);
-    if (!ids.length) { pushLog("info", `✉ Info dopo ${motivo}: nessuna nuova (0)`); return; }
+    // v8.5 (21/12): HubSpot VIVO, non la fotografia `hs_contatti`. Le candidate sono le aziende che passano tutte le altre condizioni (HubSpot lasciato passare:
+    // sono decine, il lotto appena lavorato), poi si chiede a HubSpot SENZA cache (e' una partenza: crea contatti), poi si decide. Non letta = non parte, e resta
+    // nel referto (voce 5), che la mostra comunque.
+    const cand = (righe||[]).filter(a => daCercareInfo(a, false));
+    const vivo = cand.length ? await leggiVivoPer(cand, {perche: `Info dopo ${motivo}`, senzaCache: true}) : new Map();
+    const ids = cand.filter(a => vivo.get(a.id) === false).map(a => a.id);
+    if (!ids.length) { pushLog("info", `✉ Info dopo ${motivo}: nessuna nuova (0)${cand.length ? ` — ${cand.length} da guardare ma HubSpot ha già contatti (non ci si va) o non l'ho potuto leggere (quelle restano nel referto, voce 5)` : ""}`); return; }
     try {
       const r = await fetch(`${base}/email-azienda/avvia`, {
         method:"POST", headers:{"Content-Type":"application/json"},
@@ -8285,6 +8425,9 @@ function App() {
     // ovunque (vedi nostriContattiLettiRef): non si mette in coda.
     if (!nostriContattiLettiRef.current) { showToast("✕ Contatti per azienda non ancora letti: premi ⟳ Aggiorna"); return; }
     const sel = importDati.rows.filter(r => importSelected.has(r.id));
+    // PARTENZA (v8.5, 21/12): HubSpot si rilegge SENZA cache per le selezionate che le altre condizioni darebbero per pronte; chi ha contatti o non e' letto non parte.
+    const daChiedere = candidateDa(sel, [candidataFacebook]);
+    if (daChiedere.length) await leggiVivoPer(daChiedere, {perche: "In coda Facebook", senzaCache: true, nomi: true});
     const buoni  = sel.filter(ePerFacebook);
     const scarti = sel.length - buoni.length;
     if (!buoni.length) { showToast("⚠ Nessuna delle selezionate è pronta per Facebook"); return; }
@@ -8324,8 +8467,9 @@ function App() {
       showToast("Ho caricato tutto l'archivio: guarda il numero delle pronte e premi di nuovo");
       return;
     }
-    const righe = daSelezione ? importDati.rows.filter(r => importSelected.has(r.id))
-                              : importDati.rows.filter(r => ePronta(r) || ePerFacebook(r));
+    // v8.5 (21/12): senza selezione la base sono le CANDIDATE (le regole con HubSpot lasciato passare); le pronte vere si decidono dopo, rileggendo HubSpot.
+    let righe = daSelezione ? importDati.rows.filter(r => importSelected.has(r.id))
+                            : importDati.rows.filter(r => candidataScraper(r) || candidataFacebook(r));
     if (!righe.length) { showToast(daSelezione ? "⚠ Nessuna azienda da smistare" : "⚠ Nessuna azienda pronta nell'archivio"); return; }
     // Senza la mappa dei contatti nostri le due regole vedrebbero 0 ovunque e
     // smisterebbero aziende che hanno gia' gente nostra: non si smista.
@@ -8352,9 +8496,19 @@ function App() {
       pushLog("error", `✕ Cerca persone: coda Scraper non leggibile (${e.message}) — non ho smistato niente`);
       return;
     }
+    // PARTENZA (v8.5, 21/12): si rilegge HubSpot SENZA cache per le sole aziende che le altre condizioni darebbero per pronte. Chi risulta con contatti o non letto
+    // non parte e il log lo dice col nome. `hsVivoDi` torna fresco perche' la lettura appena fatta l'ha scritto nella cache.
+    const daChiedere = candidateDa(righe, [candidataScraper, candidataFacebook]);
+    if (daChiedere.length) {
+      showToast(`⬡ Chiedo a HubSpot ${daChiedere.length} aziende…`);
+      await leggiVivoPer(daChiedere, {perche: "Cerca persone", senzaCache: true, nomi: true});
+    }
+    if (!daSelezione) righe = righe.filter(r => ePronta(r) || ePerFacebook(r));
+    if (!righe.length) { showToast("⚠ Nessuna azienda pronta: HubSpot ha già contatti o non l'ho potuto leggere (vedi il log)"); return; }
     const esito = smistaCercaPersone(righe, {
       regolaScraper: ePronta, regolaFacebook: ePerFacebook, codaScraper,
       contattiNostri: az => nostriContattiRef.current.get(az.id) || 0,
+      hsVivo: hsVivoDi,
     });
     const motiviTesto = esito.motivi.map(m => `${m.n} ${m.motivo}`).join(" · ");
     if (!esito.scraper.length && !esito.facebook.length) {
@@ -10041,7 +10195,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.4</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.5</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -10176,7 +10330,9 @@ function App() {
           // la lista aziende e' l'archivio intero solo con la vista «Tutte» e a lettura finita; la regola «contatti nostri»
           // (nostriContattiRef) si carica dopo la lista: finche' e' vuota «pronta per Facebook» sarebbe sovrastimata.
           aziende: {rows: importDati.rows, completa: importTutteRun && lottoFiltro === "tutti" && importDati.open && !importDati.loading,
-                    contattiCaricati: nostriContattiLettiRef.current, prontaScraper: ePronta, prontaFacebook: ePerFacebook},
+                    // v8.5 (21/12): le due Riserve decidono col dato VIVO di HubSpot; finche' una candidata non e' stata letta (o la lettura e' scaduta, 10 minuti) il numero
+                    // sarebbe parziale e sembrerebbe completo → «—». Si accende leggendo le candidate (clic sulla Riserva = filtro «Pronte per…»).
+                    contattiCaricati: nostriContattiLettiRef.current && daVerificareVivo([candidataScraper, candidataFacebook]) === 0, prontaScraper: ePronta, prontaFacebook: ePerFacebook},
           // 17/12 (v7.2): «da guardare» per la barra = il PASSO «guardare», cosi' il numero della barra e quello della casella in Persone
           // sono lo stesso (prima la barra escludeva solo gli inviati; ora anche i fermi: un ⚠ su uno scartato o su un invio fallito non chiede niente).
           // `completa` (v7.2, secondo giro): VERO solo se l'ULTIMA lettura andata a buon fine copre tutte le run per gli stati aperti, cioe' e' stata
@@ -10616,6 +10772,7 @@ function App() {
                             title={"Per ogni azienda sceglie la strada con le regole vere: pagina LinkedIn aziendale → coda Scraper; niente pagina, niente email, ricerca automatica finita → coda Facebook.\nSalta chi è già in coda e dice perché ha saltato le altre. Con una selezione lavora su quelle, senza selezione su tutte le aziende in vista. Una sola conferma. Scrive in archivio, reversibile; non parte nessun invio."}
                             style={{...BTN.base,...BTN.blu,fontSize:10,padding:"2px 8px"}}>🔎 Cerca persone ({importSelected.size>0 ? importSelected.size+" selezionate"
                               : (!nostriContattiLettiRef.current || !(importTutteRun && importDati.open && !importDati.loading)) ? "— pronte"
+                              : daVerificareVivo([candidataScraper, candidataFacebook]) ? "— pronte (HubSpot da leggere)"
                               : importDati.rows.filter(r => ePronta(r) || (ePerFacebook(r) && !r.facebook_coda_il)).length+" pronte"})</button>
                           <span ref={sistemaRef} style={{position:"relative",display:"inline-flex"}}>
                             <button onClick={()=>setSistemaAperto(a=>!a)} aria-haspopup="menu" aria-expanded={sistemaAperto}
@@ -10799,8 +10956,11 @@ function App() {
                                         Accende da solo tutte le run: le pronte stanno sparse,
                                         non nella sola run corrente. */}
                                     {(()=>{
-                                      const n = !nostriContattiLettiRef.current ? "—" : applicaFiltriImport
-                                        ? (importDati.rows||[]).filter(ePronta).length : 0;
+                                      // v8.5 (21/12): il numero vale solo se HubSpot e' stato letto per tutte le candidate; altrimenti «— · N da verificare» (non uno zero finto)
+                                      const nv = daVerificareVivo([candidataScraper]);
+                                      const n = !nostriContattiLettiRef.current ? "—"
+                                        : nv ? (hsVivoLettura ? "leggo HubSpot…" : `— · ${nv} da verificare`)
+                                        : (importDati.rows||[]).filter(ePronta).length;
                                       return (
                                         <button onClick={async ()=>{
                                             const attiva = !importPronteScraper;
@@ -10840,7 +11000,10 @@ function App() {
                                     {/* v6.28 — Pronte per Facebook (#234): stessa forma, stessa regola del
                                         colore (grigio spento, colorato acceso), numero sempre visibile. */}
                                     {(()=>{
-                                      const n = nostriContattiLettiRef.current ? (importDati.rows||[]).filter(ePerFacebook).length : "—";
+                                      const nv = daVerificareVivo([candidataFacebook]);
+                                      const n = !nostriContattiLettiRef.current ? "—"
+                                        : nv ? (hsVivoLettura ? "leggo HubSpot…" : `— · ${nv} da verificare`)
+                                        : (importDati.rows||[]).filter(ePerFacebook).length;
                                       return (
                                         <button onClick={async ()=>{
                                             const attiva = !importPronteFacebook;
