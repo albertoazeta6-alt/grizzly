@@ -608,7 +608,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "8.6";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "8.7";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -2461,6 +2461,25 @@ const frasiSaltati = (saltati) => {
   return f;
 };
 // ── I PASSI DELLE PERSONE: FINE
+
+// ── INVIO IN VOLO: INIZIO
+// LANCIATO E NON ANCORA ARRIVATO — 22/12/2026 (v8.7). Caso vero del 21/12, lotto EUROGRU (8836/8837/8838): scenario 3 spento, il webhook di
+// Make rispondeva 200 e accodava, i contatti restavano «pronti» e il pulsante li ha rimandati 6 volte; alla riaccensione sono partiti tutti
+// insieme e HubSpot ha risposto 429. Il timbro `contacts.invio_lanciato_il` (v44) sta nel database, non in memoria: deve reggere a una
+// pagina ricaricata e a due schede. NON cambia chi e' «pronto» (`CONTATTI_PRONTI`): chi e' in volo resta nel conteggio, non si perde di vista.
+// Funzioni PURE, eseguite da `test_invio_in_volo.js`.
+const invioArrivato = (c) => !!c && (c.stato === "inviato" || !!c.gia_su_hubspot_il);
+// `scartato` e `invio_errore` non sono in volo: li' l'esito si conosce, rimandarli e' la scelta di sempre.
+const invioInVolo = (c) => !!c && !!c.invio_lanciato_il && !invioArrivato(c)
+  && c.stato !== "scartato" && c.stato !== "invio_errore";
+const dividiInVolo = (righe) => {
+  const gruppi = {arrivati: [], inVolo: [], liberi: []};
+  for (const c of righe || []) gruppi[invioArrivato(c) ? "arrivati" : invioInVolo(c) ? "inVolo" : "liberi"].push(c);
+  return gruppi;
+};
+// La prenotazione: passa solo chi non e' stato timbrato DOPO la nostra lettura (`lettoIl`), cioe' da un altro clic o da un'altra scheda.
+const filtroPrenotazione = (lettoIl) => `or=(invio_lanciato_il.is.null,invio_lanciato_il.lte.${lettoIl})`;
+// ── INVIO IN VOLO: FINE
 
 const ricercaSito = (az) => {
   const pezzi = [az?.nome, az?.citta, az?.partita_iva]
@@ -9277,6 +9296,9 @@ function App() {
     if (!contactIds.length) { pushLog("warn","⬡ Invio annullato: nessun contatto selezionato, e nessuno con l'email o in email_non_trovata"); showToast("⚠ Nessun contatto da processare"); return; }
     // Leggi dettagli completi per costruire il payload Make
     let contactsPayload = [];
+    // PRIMA della lettura (v8.7): chi viene timbrato da un altro clic dopo questo istante non lo possiamo aver visto.
+    const lettoIl = new Date().toISOString();
+    let lettiDi = new Map();   // id -> riga fresca dal server (stato, gia' su HubSpot, ora del lancio)
     try {
       // A pagine come l'elenco da cui nasce: adesso che contactIds non e' piu'
       // troncato a 500, sarebbe questa fetch a tagliare il payload — e Make
@@ -9287,8 +9309,9 @@ function App() {
       // punto in cui passano TUTTE le strade d'invio — selezione, auto-invio
       // e «manda tutti i pronti» — e perche' e' il dato fresco.
       const rows = await sbTutte(sbUrlF, {apikey:sbKeyF, Authorization:`Bearer ${sbBearer()}`},
-        `contacts?id=in.(${contactIds.join(",")})&select=id,nome_completo,nome,cognome,ruolo,linkedin_url,email,email_verificata_il,companies(nome,sito_web,hubspot_id,hs_lifecyclestage)&order=id.asc`);
+        `contacts?id=in.(${contactIds.join(",")})&select=id,nome_completo,nome,cognome,ruolo,linkedin_url,email,email_verificata_il,stato,gia_su_hubspot_il,invio_lanciato_il,companies(nome,sito_web,hubspot_id,hs_lifecyclestage)&order=id.asc`);
       verificataDi = new Map(rows.map(r => [r.id, !!r.email_verificata_il]));
+      lettiDi = new Map(rows.map(r => [r.id, r]));
       faseDi = new Map(rows.map(r => [r.id, (r.companies?.hs_lifecyclestage || "").trim()]));
       contactsPayload = rows.map(c => {
         const nameParts = (c.nome_completo||"").trim().split(/\s+/);
@@ -9314,6 +9337,44 @@ function App() {
       }); // invia tutti, anche senza email (quelli senza email vanno in campagna LinkedIn)
     } catch(e) { showToast("✕ Errore lettura contatti: " + e.message); return; }
     if (!contactsPayload.length) { pushLog("warn",`⬡ Invio annullato: i ${contactIds.length} contatti richiesti non sono stati riletti da Supabase`); showToast("⚠ Nessun contatto da processare"); return; }
+
+    // ── GIA' ARRIVATI E ANCORA IN VOLO — 22/12/2026 (v8.7) ──────────────────
+    // Sul dato fresco, non su quello in memoria: la tabella puo' essere vecchia di un invio. Vedi il blocco INVIO IN VOLO.
+    const {arrivati, inVolo} = dividiInVolo(contactsPayload.map(c => lettiDi.get(c.id)));
+    const togli = (righe) => {
+      const via = new Set(righe.map(r => r.id));
+      contactsPayload = contactsPayload.filter(c => !via.has(c.id));
+    };
+    if (arrivati.length) {
+      togli(arrivati);
+      pushLog("info", `⬡ ${arrivati.length} contatt${arrivati.length===1?"o escluso: risulta già arrivato":"i esclusi: risultano già arrivati"} (inviato, o già su HubSpot)`);
+    }
+    if (inVolo.length) {
+      const quando = iso => `${new Date(iso).toLocaleDateString("it-IT",{day:"2-digit",month:"2-digit"})} alle ${fmtTime(iso)}`;
+      const descrivi = r => `${r.nome_completo || r.email || "(senza nome)"} — ${r.companies?.nome || "?"} (lanciato il ${quando(r.invio_lanciato_il)})`;
+      let scelta = "fuori";   // l'auto-invio non chiede: nessuno guarda, e rimandare e' cio' che il 21/12 ha fatto il danno
+      if (Array.isArray(soloQuesti)) {
+        pushAttenzioneGruppo(
+          `✋ ${inVolo.length} contatt${inVolo.length===1?"o non rimandato":"i non rimandati"} dall'auto-invio: lanciat${inVolo.length===1?"o":"i"} e non ancora arrivat${inVolo.length===1?"o":"i"} (controlla che lo scenario 3 sia acceso)`,
+          inVolo.slice(0, 20).map(r => `   · ${descrivi(r)}`));
+      } else {
+        const esempi = inVolo.slice(0, 6).map(r => `· ${descrivi(r)}`).join("\n");
+        const altri = inVolo.length > 6 ? `\n· …e altr${inVolo.length-6===1?"o":"i"} ${inVolo.length-6}` : "";
+        scelta = await customConfirmScelte(
+          `${inVolo.length} contatt${inVolo.length===1?"o è già stato lanciato e non risulta ancora arrivato":"i sono già stati lanciati e non risultano ancora arrivati"}: ` +
+          `${inVolo.length===1?"può":"possono"} essere ancora in coda su Make. Prima di rimandare controlla che lo scenario 3 sia acceso.\n\n${esempi}${altri}`,
+          [
+            {val:"annulla", label:"Annulla tutto",  stile:"neutro"},
+            {val:"rimanda", label:"Rimandali",      stile:"rosso"},
+            {val:"fuori",   label:"Tienili fuori",  stile:"pieno"},
+          ]);
+        if (scelta !== "rimanda" && scelta !== "fuori") { pushLog("warn", "⬡ Invio annullato"); return; }
+        if (scelta === "fuori") pushLog("info", `⬡ ${inVolo.length} contatt${inVolo.length===1?"o tenuto":"i tenuti"} fuori: già lanciat${inVolo.length===1?"o":"i"}, non ancora arrivat${inVolo.length===1?"o":"i"}`);
+        else pushAttenzione(`⚠ ${inVolo.length} contatt${inVolo.length===1?"o RIMANDATO":"i RIMANDATI"} a mano: era${inVolo.length===1?"":"no"} già stat${inVolo.length===1?"o lanciato":"i lanciati"}`);
+      }
+      if (scelta === "fuori") togli(inVolo);
+    }
+    if (!contactsPayload.length) { pushLog("warn","⬡ Invio annullato: non resta nessun contatto da lanciare"); showToast("⚠ Nessun contatto da inviare"); return; }
 
     // ── AZIENDE OLTRE «LEAD»: SI CHIEDE, E SI CHIEDE QUI ───────────────────
     //
@@ -9498,14 +9559,78 @@ function App() {
     const label = `${contactsPayload.length} contatti`;
     if (!MAKE_SECRET) pushLog("warn","⚠ Secret scenari vuoto: Make scartera' il bundle senza segnalarlo — compila 'Secret scenari' in Impostazioni");
     pushLog("info", `▶ Avvio caricamento contatti (${label})`);
+
+    // ── LA PRENOTAZIONE: SUBITO PRIMA DEL WEBHOOK — 22/12/2026 (v8.7) ────────
+    // Si timbra PRIMA di chiamare Make e parte solo chi il database ci ha dato: due clic o due schede sullo stesso lotto = un invio solo.
+    // Chi aveva il campo vuoto si prenota solo se e' ANCORA vuoto (piu' stretto di `filtroPrenotazione`: regge anche a due letture nello
+    // stesso millisecondo o a due orologi diversi); chi aveva gia' un timbro (rimandato a mano, o fallito e riscelto) passa da quel filtro.
+    // A blocchi di 500: la risposta di PostgREST si ferma a 1.000 righe (5/11), e una riga timbrata ma non riletta resterebbe in volo senza
+    // essere mai partita. TRE ESITI sulla risposta di Make: rifiutato (si libera) · consegnato · non lo so (il timbro resta).
+    const sbTimbro = {apikey:sbKeyF, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json"};
+    const lanciatoIl = new Date().toISOString();
+    const rilascia = async (ids) => {
+      let riuscito = true;
+      // Si torna al timbro DI PRIMA, non a null: se Make rifiuta un «Rimandali», il lancio precedente puo' essere ancora in coda, e con il
+      // campo vuoto il contatto ripartirebbe senza domanda (il giro del 21/12).
+      const perTimbro = new Map();
+      for (const id of ids) {
+        const prima = lettiDi.get(id)?.invio_lanciato_il || null;
+        perTimbro.set(prima, [...(perTimbro.get(prima) || []), id]);
+      }
+      for (const [prima, gruppo] of perTimbro) for (let i = 0; i < gruppo.length; i += 500) {
+        try {
+          const r = await fetch(`${sbUrlF}/rest/v1/contacts?id=in.(${gruppo.slice(i, i+500).join(",")})&invio_lanciato_il=eq.${encodeURIComponent(lanciatoIl)}`,
+            {method:"PATCH", headers:{...sbTimbro, Prefer:"return=minimal"}, body:JSON.stringify({invio_lanciato_il:prima})});
+          if (!r.ok) riuscito = false;
+        } catch(e) { riuscito = false; }
+      }
+      if (!riuscito) pushLog("error", `✕ Non sono riuscito a togliere il segno «lanciato»: quei contatti risulteranno in volo anche se non sono partiti (rimandali a mano con «Rimandali»)`);
+    };
+    const chiesti = contactsPayload.map(c => c.id);
+    const maiLanciato = id => !lettiDi.get(id)?.invio_lanciato_il;
+    const prenotati = new Set();
     try {
-      await fetch(MAKE.cercaEmail, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({runId, secret:MAKE_SECRET, contacts: contactsPayload})});
-      pushLog("ok", `✓ Webhook Carica Contatti lanciato per ${contactsPayload.length} contatti`);
-      segnaAttivita("invio", `📤 Invio a HubSpot + Lemlist: 0/${contactsPayload.length}`);
+      for (const [ids, filtro] of [[chiesti.filter(maiLanciato), "invio_lanciato_il=is.null"],
+                                   [chiesti.filter(id => !maiLanciato(id)), filtroPrenotazione(lettoIl)]]) {
+        for (let i = 0; i < ids.length; i += 500) {
+          const r = await fetch(`${sbUrlF}/rest/v1/contacts?id=in.(${ids.slice(i, i+500).join(",")})&${filtro}&select=id`,
+            {method:"PATCH", headers:{...sbTimbro, Prefer:"return=representation"}, body:JSON.stringify({invio_lanciato_il: lanciatoIl})});
+          if (!r.ok) throw new Error(`Supabase ha risposto ${r.status}`);
+          const righe = await r.json();
+          if (!Array.isArray(righe)) throw new Error("risposta di Supabase non leggibile");
+          righe.forEach(x => prenotati.add(x.id));
+        }
+      }
     } catch(e) {
-      pushLog("error", "✕ Errore invio contatti a HubSpot + Lemlist: " + e.message);
+      pushLog("error", `✕ Non ho potuto prenotare i contatti, quindi NON ho inviato niente: ${e.message}`);
+      showToast("✕ Invio non partito", C.red);
+      await rilascia(chiesti);   // qualche blocco puo' essere gia' timbrato: non e' partito niente, si libera
       return;
     }
+    const altrove = contactsPayload.filter(c => !prenotati.has(c.id)).length;
+    if (altrove) {
+      contactsPayload = contactsPayload.filter(c => prenotati.has(c.id));
+      pushLog("warn", `⬡ ${altrove} contatt${altrove===1?"o tolto: l'ha appena lanciato":"i tolti: li ha appena lanciati"} un altro clic o un'altra scheda`);
+    }
+    if (!contactsPayload.length) { pushLog("warn","⬡ Invio annullato: non resta nessun contatto da lanciare"); showToast("⚠ Nessun contatto da inviare"); return; }
+    let res;
+    try {
+      res = await fetch(MAKE.cercaEmail, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({runId, secret:MAKE_SECRET, contacts: contactsPayload})});
+    } catch(e) {
+      pushLog("error", `✕ Errore invio contatti a HubSpot + Lemlist: ${e.message}. Non so se Make l'ha ricevuto: restano segnati «lanciati» e non ripartono da soli. Controlla la cronologia dello scenario 3 prima di rimandarli.`);
+      showToast("⚠ Non so se Make l'ha ricevuto", C.red);
+      return;
+    }
+    if (!res.ok) {
+      pushLog("error", `✕ Make ha rifiutato l'invio (${res.status}): non è partito niente. Controlla che lo scenario 3 sia acceso.`);
+      showToast("✕ Make ha rifiutato l'invio", C.red);
+      await rilascia(contactsPayload.map(c => c.id));
+      return;
+    }
+    // Il 200 di Make vuol dire «ricevuto», non «caricato»: a scenario spento accoda (21/12).
+    pushLog("ok", `✓ ${contactsPayload.length} contatti consegnati a Make (non ancora caricati su HubSpot + Lemlist)`);
+    segnaAttivita("invio", `📤 Invio a HubSpot + Lemlist: 0/${contactsPayload.length}`);
+    contactIds = contactsPayload.map(c => c.id);   // il monitoraggio segue solo chi e' partito davvero
     // Polling: monitora stato contatti finché tutti in_coda→inviato (o timeout 10 min)
     const {url:sbUrl, key:sbKey} = getSbCreds();
     if (!sbUrl || !sbKey) return;
@@ -10217,7 +10342,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.6</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.7</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
