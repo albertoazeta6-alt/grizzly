@@ -608,7 +608,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "8.5";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "8.6";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1813,6 +1813,22 @@ const hsVivoDi = (az, ora) => {
   if (!e) return null;
   return ((ora === undefined ? Date.now() : ora) - e.il) < HS_VIVO_VALIDITA_MS ? e.valore : null;
 };
+// ID DA CORREGGERE (v8.6, 22/12/2026): HubSpot ha risposto, ma quell'id non e' piu' un'azienda sua (fusione, o record sparito). Rileggere non serve: finche' l'id in
+// Grizzly non si corregge l'azienda resta fuori. Caso vero, prova dal vivo della v8.5: NEOS 7149 e CHIARINI E FERRARI 6235 (fuse su HubSpot) lasciavano il numero di
+// «Pronte per lo Scraper» su «— · 2 da verificare» PER SEMPRE, con 857 candidate su 859 lette. Un guasto (502, rete, limite) NON entra qui: quello si riprova.
+const hsIdDaCorreggereCache = new Map();             // hubspot_id (stringa) → ms
+const hsIdDaCorreggere = (az, ora) => {
+  if (!az) return false;
+  if (!idHubspotValido(az)) return true;                                                // senza id non c'e' niente da chiedere
+  if (hsVivoDi(az, ora) !== null) return false;
+  const il = hsIdDaCorreggereCache.get(String(az.hubspot_id));
+  return il !== undefined && ((ora === undefined ? Date.now() : ora) - il) < HS_VIVO_VALIDITA_MS;
+};
+// Il numero di un pulsante «Pronte per…»: «—» finche' manca una lettura, poi il numero vero, dichiarando le aziende con l'id da correggere.
+const etichettaPronte = ({contattiLetti, leggo, daVerificare, idDaCorreggere, pronte}) =>
+  !contattiLetti ? "—"
+  : daVerificare ? (leggo ? "leggo HubSpot…" : `— · ${daVerificare} da verificare`)
+  : `${pronte}${idDaCorreggere ? ` · ${idDaCorreggere} con id HubSpot da correggere` : ""}`;
 // Chiede a HubSpot (via agente) quante persone ha ognuna delle aziende. Ritorna una Map id azienda GRIZZLY → true | false | null.
 // `opzioni.senzaCache`: rilegge tutte (partenza); `opzioni.ora`: l'ora in ms (per i collaudi). Non lancia mai: un errore e' `null` per tutti.
 async function hubspotViviPer(base, token, aziende, opzioni) {
@@ -1833,6 +1849,8 @@ async function hubspotViviPer(base, token, aziende, opzioni) {
   catch (e) { lette = new Map(); }
   for (const az of daLeggere) {
     const l = lette.get(String(az.hubspot_id));
+    if (l && ((l.letta && !l.trovata) || /fusione/.test(l.motivo || ""))) hsIdDaCorreggereCache.set(String(az.hubspot_id), ora);
+    else hsIdDaCorreggereCache.delete(String(az.hubspot_id));
     if (!l || !l.letta || !l.trovata) { esito.set(az.id, null); continue; }                // risposta non 200, `non_letti`, troncata, azienda sparita da HubSpot: non letta
     const valore = (l.contatti || []).length > 0;
     hsVivoCache.set(String(az.hubspot_id), {valore, il: ora});
@@ -3252,6 +3270,9 @@ function App() {
     const conta = {true: 0, false: 0, null: 0};
     lista.forEach(a => { conta[String(m.has(a.id) ? m.get(a.id) : null)]++; });
     pushLog(conta.null ? "warn" : "info", `⬡ HubSpot risponde: ${conta.false} senza contatti, ${conta.true} con contatti${conta.null ? `, ${conta.null} NON lette (restano fuori)` : ""}`);
+    // v8.6 (22/12): queste non si leggeranno mai finche' l'id non si corregge: si dice chi sono, senno' «N NON lette» non si puo' risolvere.
+    const daCorreggere = lista.filter(a => hsIdDaCorreggere(a));
+    if (daCorreggere.length) pushLog("warn", `⚠ Id HubSpot da correggere (azienda fusa o sparita su HubSpot): ${daCorreggere.slice(0, 15).map(a => a.nome).join(" · ")}${daCorreggere.length > 15 ? ` …e altre ${daCorreggere.length - 15}` : ""}`);
     if (nomi) {
       // alla partenza: chi non parte lo si dice col nome e col motivo (cap a 15 nomi, il resto in una riga)
       const fuori = lista.filter(a => m.get(a.id) !== false);
@@ -3275,7 +3296,8 @@ function App() {
     if (cand.length) leggiVivoPer(cand, {perche: scr && fb ? "Pronte per Scraper e Facebook" : scr ? "Pronte per lo Scraper" : "Pronte per Facebook"});
   }, [importPronteScraper, importPronteFacebook, importDati.loading, importDati.rows, mappaContattiTick]);
   // Quante candidate non hanno ancora il dato vivo (null = non letto o scaduto). Serve ai numeri: «— (N da verificare)» e non uno zero finto.
-  const daVerificareVivo = (quali) => candidateDa(importDati.rows, quali).filter(r => hsVivoDi(r) === null).length;
+  const daVerificareVivo = (quali) => candidateDa(importDati.rows, quali).filter(r => hsVivoDi(r) === null && !hsIdDaCorreggere(r)).length;
+  const conIdDaCorreggere = (quali) => candidateDa(importDati.rows, quali).filter(r => hsIdDaCorreggere(r)).length;
 
   // Ricerca libera nei Leads. I campi utili sono altri rispetto alle aziende:
   // qui si cerca per persona, indirizzo o azienda di appartenenza.
@@ -10195,7 +10217,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.5</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.6</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare · CRM per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -10958,9 +10980,8 @@ function App() {
                                     {(()=>{
                                       // v8.5 (21/12): il numero vale solo se HubSpot e' stato letto per tutte le candidate; altrimenti «— · N da verificare» (non uno zero finto)
                                       const nv = daVerificareVivo([candidataScraper]);
-                                      const n = !nostriContattiLettiRef.current ? "—"
-                                        : nv ? (hsVivoLettura ? "leggo HubSpot…" : `— · ${nv} da verificare`)
-                                        : (importDati.rows||[]).filter(ePronta).length;
+                                      const n = etichettaPronte({contattiLetti: nostriContattiLettiRef.current, leggo: !!hsVivoLettura, daVerificare: nv,
+                                        idDaCorreggere: conIdDaCorreggere([candidataScraper]), pronte: (importDati.rows||[]).filter(ePronta).length});
                                       return (
                                         <button onClick={async ()=>{
                                             const attiva = !importPronteScraper;
@@ -11001,9 +11022,8 @@ function App() {
                                         colore (grigio spento, colorato acceso), numero sempre visibile. */}
                                     {(()=>{
                                       const nv = daVerificareVivo([candidataFacebook]);
-                                      const n = !nostriContattiLettiRef.current ? "—"
-                                        : nv ? (hsVivoLettura ? "leggo HubSpot…" : `— · ${nv} da verificare`)
-                                        : (importDati.rows||[]).filter(ePerFacebook).length;
+                                      const n = etichettaPronte({contattiLetti: nostriContattiLettiRef.current, leggo: !!hsVivoLettura, daVerificare: nv,
+                                        idDaCorreggere: conIdDaCorreggere([candidataFacebook]), pronte: (importDati.rows||[]).filter(ePerFacebook).length});
                                       return (
                                         <button onClick={async ()=>{
                                             const attiva = !importPronteFacebook;
