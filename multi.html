@@ -5,11 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Grizzly (multiutente)</title><!-- v2 -->
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg viewBox='0 0 32 32' fill='none' xmlns='http://www.w3.org/2000/svg'><rect width='32' height='32' rx='7' fill='%230a0604'/><path d='M5 28 Q8 22 10 16 Q11 10 13 7 Q14 5 15 7 Q15 10 14 16 Q13 21 15 27Z' fill='%23b02010'/><path d='M5 28 Q8 22 10 16 Q11 10 13 7 Q14 5 15 7' stroke='%23ff5535' stroke-width='0.6' fill='none'/><path d='M9 27 Q12 21 14 15 Q16 9 17 6 Q18 4 19 6 Q19 9 18 15 Q17 20 18 26Z' fill='%23c82515'/><path d='M9 27 Q12 21 14 15 Q16 9 17 6 Q18 4 19 6' stroke='%23ff6040' stroke-width='0.6' fill='none'/><path d='M13 26 Q16 20 18 14 Q20 8 21 5 Q22 3 23 5 Q23 8 22 14 Q21 20 22 26Z' fill='%23c82515'/><path d='M13 26 Q16 20 18 14 Q20 8 21 5 Q22 3 23 5' stroke='%23ff6040' stroke-width='0.6' fill='none'/><path d='M17 25 Q20 20 22 14 Q24 9 25 7 Q26 5 27 7 Q27 10 26 15 Q25 20 26 25Z' fill='%23b02010'/><path d='M17 25 Q20 20 22 14 Q24 9 25 7 Q26 5 27 7' stroke='%23ff5535' stroke-width='0.6' fill='none'/><path d='M20 24 Q23 20 25 15 Q26 11 27 9 Q28 7 29 9 Q29 12 28 16 Q27 20 28 24Z' fill='%23902010' opacity='0.9'/><path d='M20 24 Q23 20 25 15 Q26 11 27 9 Q28 7 29 9' stroke='%23ff4422' stroke-width='0.5' fill='none'/><path d='M4 29 Q8 25 13 24 Q18 23 22 24 Q26 25 29 28' stroke='%23c83020' stroke-width='3' stroke-linecap='round' fill='none'/><path d='M4 29 Q8 26 13 25 Q18 24 22 25 Q26 26 29 28' stroke='%23ff5540' stroke-width='1.2' stroke-linecap='round' fill='none'/></svg>">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.development.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.development.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.development.js" integrity="sha384-0HL/VWVbwweJfp0saUL50fXRuSABCdVeinTBoJCDXprLkJ49VI0QMWNGMRt8ebnT" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.development.js" integrity="sha384-79Od0yhavbvtuP2nWl+Y6mwgs8AlknSIikYSw0+uOc65GTyH8SW7e2hCyCB303Y2" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js" integrity="sha384-1qlE7MZPM2pHD/pBZCU/yB8UCP52RYL8bge/qNdfNBCWToySp8/M+JL2waXU4hjJ" crossorigin="anonymous"></script>
+<!-- 22/12/2026: versioni fisse e impronta (integrity). xlsx 0.20.3 dal CDN di SheetJS: la 0.18.5 ha due vulnerabilita' note sui file caricati, e cdnjs non ha le nuove. -->
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js" integrity="sha384-8iyj9fdzaHyaEbnrpV+/XO7DfQDpyCLUCXjvf8ZUSCdo2V6Tl2aFEkgp+PKsaN+p" crossorigin="anonymous"></script>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
@@ -206,7 +207,7 @@ function getSbCreds() {
 // Accesso, pause, run, selezione e aziende abbandonate da Phantom hanno chiavi PROPRIE (`grizzly_multi_…`): questa pagina e quella pubblica stanno sullo stesso
 // indirizzo, quindi sullo stesso localStorage. Con le chiavi in comune, entrare qui come utente di prova cambierebbe
 // utente anche alla pagina pubblica, che e' quella con gli automatismi accesi. Restano COMUNI apposta le chiavi contro
-// i doppi lanci (`grizzly_make_calls`, `grizzly_forza_hubspot_ts`, `grizzly_*_fired_<runId>`): devono valere fra le due.
+// i doppi lanci (`grizzly_make_calls`, `grizzly_forza_hubspot_ts`): devono valere fra le due.
 function sbBearer() {
   try {
     const s = JSON.parse(localStorage.getItem('grizzly_multi_auth') || 'null');
@@ -726,7 +727,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.2";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.3";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -2185,7 +2186,7 @@ const pipelineOccupata = (fasi, syncDaCodeDal, ora, lavoroAMano = false) =>
 // peggiore di 25 s qui sopra (copre un ciclo da 10 s saltato, non due): se una fase riparte dopo che la successiva e' gia' partita, si torna su.
 // Tre esiti: righe non lette (`null`) o timbro illeggibile = si considera ATTIVA («non so» non vuol dire «libera»).
 const ASSESTAMENTO_FASE_MS = 45 * 1000;
-const FINESTRA_IN_CORSO_SERVER_MS = 2 * 60 * 60 * 1000;   // come FINESTRA_SENZA_RUNSTART in fetchCounters: un in_corso piu' vecchio e' un residuo, non un lavoro
+const FINESTRA_IN_CORSO_SERVER_MS = 2 * 60 * 60 * 1000;   // per il cancello e il lucchetto un in_corso piu' vecchio e' un residuo; fetchCounters (22/12/2026) guarda anche quelli, di qualunque eta'
 // `righe` = le righe di pipeline_state `{fase, stato, aggiornato_il}`, oppure null (= non lette). Ritorna null (non so) o l'elenco delle fasi attive:
 // `{fase, perche:"in_corso"|"assestamento", residuoSec, timbro}` (vuoto = nessuna fase attiva).
 const statoFasiServer = ({righe, adesso, assestamentoMs = ASSESTAMENTO_FASE_MS}) => {
@@ -2263,6 +2264,37 @@ const puoSincronizzareDopoPhantom = ({aziende, adesso, fasiServer, fasiLocali = 
   if (resta > 0) return {ok:false, tipo:"assestamento", attesaMs:resta, motivo:`⏳ Phantom ha finito: attendo ${Math.ceil(resta / 1000)} s prima dell'aggiornamento HubSpot`};
   return {ok:true, tipo:null, attesaMs:0, motivo:"Phantom finito da piu' di " + Math.round(assestamentoMs / 1000) + " s e nessun'altra fase attiva"};
 };
+// ── PHANTOM FALLITO: INIZIO
+// 22/12/2026. Caso vero: alle 13:44 Phantom, partito su 16 aziende, e' finito dopo 17 s con exitCode 1 («failed to get AWS token»). Lo scenario Make 1 si ferma al filtro
+// exitCode=0, quindi l'esito non lo scriveva nessuno: la fase `company` restava in_corso («Phantom in esecuzione...») e le altre ferme, finche' Alberto non la saltava a mano.
+// Ora una riga `company` di pipeline_state in `errore` (la scrive Make, o la pagina a tempo scaduto) successiva all'invio chiude il lotto come fallito, subito.
+// Tre esiti: righe non lette (null), timbro mancante o illeggibile, errore di un giro PRECEDENTE all'invio = non si sa = si aspetta.
+const rigaCompany = righe => (Array.isArray(righe) && righe.find(r => r && r.fase === "company")) || null;
+// L'azienda e' partita in un giro poi finito in errore e non ha avuto risposta? Serve anche dopo un ricarico della pagina, quando il lotto in memoria non c'e' piu':
+// senza, l'auto-avvio rilancerebbe da solo le stesse aziende (un anello che si paga).
+const inviataInGiroFallito = (azienda, righe) => {
+  const riga = rigaCompany(righe);
+  if (!riga || riga.stato !== "errore" || !azienda) return false;
+  const errore = Date.parse(riga.aggiornato_il), inviata = Date.parse(azienda.phantom_inviato_il);
+  if (isNaN(errore) || isNaN(inviata) || errore < inviata) return false;
+  const esito = Date.parse(azienda.phantom_esito_il);
+  return isNaN(esito) || esito < inviata;
+};
+// Il verdetto sul lotto in attesa. `senzaEsito` = aziende del lotto senza risposta. `lottoDa` = quando la Edge Function ha confermato l'elenco (0 = lancio non ancora
+// confermato: i timbri d'invio letti sono quelli del giro PRIMA, e un errore vecchio chiuderebbe il rilancio appena chiesto).
+// A tempo scaduto la fase si chiude in errore solo se per il server e' ancora in_corso: un `completato` non si sovrascrive.
+const verdettoPhantom = ({senzaEsito, righe, lottoDa, adesso, attesaMs}) => {
+  const aspetta = {azione:"aspetta"};
+  if (!lottoDa || !(senzaEsito || []).length) return aspetta;
+  if (senzaEsito.every(a => inviataInGiroFallito(a, righe))) return {azione:"fallito", motivo: rigaCompany(righe).dettaglio || "Phantom è finito in errore"};
+  if (adesso - lottoDa <= attesaMs || !Array.isArray(righe)) return aspetta;
+  const minuti = Math.round((adesso - lottoDa) / 60000), n = senzaEsito.length;
+  const riga = rigaCompany(righe);
+  return {azione:"scaduto", minuti, chiudiFase: !!riga && riga.stato === "in_corso",
+    dettaglio: `${n} aziend${n === 1 ? "a" : "e"} senza esito dopo ${minuti} minuti`};
+};
+const COME_RILANCIARE_PHANTOM = "Per ritentare: scheda Aziende, selezionale e premi ⚙ Sistema ▾ › 🔄 Phantom";
+// ── PHANTOM FALLITO: FINE
 // ── L'ASSESTAMENTO: FINE ─────────────────────────────────────────────────────
 
 // LA RIGA «ADESSO» — 3/12/2026. Alberto: «dobbiamo capire come chiarire a
@@ -2471,7 +2503,7 @@ const minutiTesto = (min) => min < 1 ? "meno di 1 min" : min < 90 ? `circa ${Mat
 // (> 160 aziende: n × 30 s supera 80 min) e' il contrario, e il rosso aspetta la fine dell'attesa della pagina: dire «piantata» mentre la pagina sta ancora
 // legittimamente aspettando sarebbe un falso allarme. Percio' il rosso e' oltre il PIU' ALTO dei due.
 const abbandonoPhantomMs = n => Math.max(5 * 60 * 1000, (n || 0) * 30 * 1000);
-const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, inviateSenzaEsito, adesso, alComando, ritmo, piuVecchioInCoda, inPausa, occupataDaAltro}) => {
+const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, inviateSenzaEsito, adesso, alComando, ritmo, piuVecchioInCoda, inPausa, occupataDaAltro, fallitoIl}) => {
   const def = FASI_PLANCIA.find(f => f.chiave === fase);
   const esito = (stato, perche, extra) => ({stato, perche, silenzioMin:null, fineStimataMin:null, fineTesto:null, azienda:null, ...extra});
   if (!def) return esito(null, "fase sconosciuta");
@@ -2495,6 +2527,11 @@ const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, inviateSenzaE
     const trascorso = ora - inCorso;
     const abbandono = abbandonoPhantomMs(n);
     const durataTesto = ms => min(ms) >= 90 ? `${Math.round(min(ms) / 60)} h` : `${Math.round(min(ms))} min`;
+    // 22/12/2026: la fase `company` in errore dopo l'invio = il giro e' finito, nessuno sta piu' lavorando quelle aziende: non e' «in attesa di risposta».
+    const fallito = ts(fallitoIl);
+    if (fallito !== null && fallito >= inCorso)
+      return esito("silenzio", `${n} senza risposta: Phantom e' finito in errore (${nome} inviata ${Math.round(min(trascorso))} min fa)`,
+        {...dati, azienda: nome, silenzioMin: min(trascorso), silenzioTesto: durataTesto(trascorso), senzaRisposta: n});
     if (trascorso > Math.max(lento, abbandono))
       return esito("piantata", `${n} ${n === 1 ? "azienda inviata" : "aziende inviate"} a Phantom senza esito; la piu' vecchia, ${nome}, da ${Math.round(min(trascorso))} min: oltre il p95 misurato (${Math.round(min(lento))} min) e oltre l'attesa della pagina (${Math.round(min(abbandono))} min)`,
         {...dati, azienda: nome, silenzioMin: min(trascorso), senzaRisposta: n});
@@ -2505,6 +2542,14 @@ const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, inviateSenzaE
       return esito("lavora", `ultimo esito ${Math.round(min(ora - ultima))} min fa, dentro il ritmo normale; ${nome} e' da ${Math.round(min(trascorso))} min da Phantom (la pagina aspetta fino a ${Math.round(min(abbandono))} min)`, {...dati, azienda: nome});
     return esito("in_coda", `in attesa di risposta: ${nome} e' stata inviata a Phantom ${Math.round(min(trascorso))} min fa, la pagina aspetta fino a ${Math.round(min(abbandono))} min; nessun esito recente, non c'e' prova che stia lavorando`,
       {...dati, azienda: nome, attesaRisposta: true});
+  }
+  // 22/12/2026, caso vero delle 16:53: coda Phantom 1 (SITES 10854, classificata alle 15:53:22Z, mai inviata) mentre girava solo il classificatore, e il chip diceva «lavora»
+  // per l'esito delle 14:58:12Z di SALMI 10806, di un altro lotto. Per Phantom un esito recente non prova niente su chi non e' ancora inviato. Qui si arriva solo senza una
+  // riga inviata e aperta (inCorso null). `inviateSenzaEsito`: 0 = nessuna inviata; >0 = la riga piu' vecchia era gia' risolta e ne nasconde una aperta; null = non letto.
+  if (r.piantata === "prova" && coda > 0 && inCorso === null) {
+    if (inviateSenzaEsito === 0) return esito("in_coda", "classificate, non ancora inviate a Phantom", dati);
+    if (inviateSenzaEsito > 0) return esito("in_coda", `${inviateSenzaEsito} inviat${inviateSenzaEsito === 1 ? "a" : "e"} a Phantom senza esito: non so da quando`, dati);
+    return esito("in_coda", "non so se sono già state inviate a Phantom (lettura fallita)", dati);
   }
   // lavora = un timbro nuovo dentro il ritmo normale della fase
   if (ultima !== null && ora - ultima <= lento)
@@ -3095,7 +3140,7 @@ async function processEasybusinessFile(file){
 // SETTORI caricati dinamicamente da Supabase (vedi useState settori)
 
 const FASI_INIT = [
-  {id:"import",     label:"Import & Normalizzazione", scenario:"0+1", icon:"⬇", stato:"bloccato", iniziato:null, completato:null, dettaglio:"In attesa di avvio run"},
+  {id:"import",     label:"Import & Normalizzazione", scenario:"0+1", icon:"⬇", stato:"bloccato", iniziato:null, completato:null, dettaglio:"In attesa di avvio"},
   {id:"classifica", label:"Classificazione Settori e creazione Icebreaker",  scenario:"",    icon:"🏷", stato:"bloccato", iniziato:null, completato:null, dettaglio:"Esegui classifica_auto.py"},
   {id:"company",    label:"Cerca Company Page",       scenario:"2+3", icon:"🏢", stato:"bloccato", iniziato:null, completato:null, dettaglio:"Phantom Company URL Finder"},
   {id:"hubspot",    label:"Aggiornamento Hubspot",    scenario:"",    icon:"🔄", stato:"bloccato", iniziato:null, completato:null, dettaglio:"Aggiornamento aziende su HubSpot"},
@@ -3803,14 +3848,40 @@ const REVIEW_TOOL_B64 = "PCFET0NUWVBFIGh0bWw+CjxodG1sIGxhbmc9Iml0Ij4KPGhlYWQ+Cjx
 const REVIEW_TOOL_HTML = new TextDecoder().decode(Uint8Array.from(atob(REVIEW_TOOL_B64), c => c.charCodeAt(0)));
 
 // Componente isolato per orologio/countdown — evita re-render dell'intera App ogni secondo
-const LiveClock = React.memo(({runStart, runAttivo, runId, lastSync, syncErr, onRefresh, C}) => {
+// ── ULTIMO LOTTO: INIZIO
+// 22/12/2026: la «run» non esiste piu'. Veniva solo da una chiave del localStorage e nessuno la scriveva piu' da zero: nel browser di Alberto ne
+// risultava «attiva» una da 199 ore, in tutti gli altri nessuna, e le due pagine si comportavano in modo diverso. Ora ogni browser guarda la stessa cosa,
+// l'ULTIMO LOTTO caricato (`pipeline_runs`, `companies.lotto_id`). TRE ESITI: letto (o «nessun lotto»), non letto, non ancora letto.
+function statoLotto(lotti, manca) {
+  if (!lotti || !lotti.letti) return {esito:"attesa", lotto:null};
+  if (lotti.errore || manca) return {esito:"non_letto", lotto:null};
+  const l = (lotti.rows || [])[0];   // l'elenco arriva ordinato per creato_il, il primo e' l'ultimo caricato
+  return l ? {esito:"letto", lotto:l} : {esito:"nessuno", lotto:null};
+}
+// Il filtro dei contatori dell'ultimo lotto: null = lotto ignoto, e allora il numero e' «—», non il totale dell'archivio e non 0.
+function filtroUltimoLotto(stato) { return stato.esito === "letto" ? `&lotto_id=eq.${stato.lotto.id}` : null; }
+function daQuanto(iso, adesso) {
+  const sec = Math.max(0, Math.floor((adesso - Date.parse(iso)) / 1000));
+  if (isNaN(sec)) return "";
+  if (sec < 3600) return `${Math.floor(sec/60)} min fa`;
+  if (sec < 86400) return `${Math.floor(sec/3600)} h fa`;
+  return `${Math.floor(sec/86400)} g fa`;
+}
+function testoLotto(stato, adesso) {
+  if (stato.esito === "attesa")    return {testo:"lotto: …", titolo:"Elenco dei lotti non ancora letto"};
+  if (stato.esito === "non_letto") return {testo:"lotto: non letto", titolo:"La lettura dell'elenco dei lotti e' fallita: non vuol dire che non ce ne siano"};
+  if (stato.esito === "nessuno")   return {testo:"nessun lotto", titolo:"Nessuna lista caricata"};
+  const nome = stato.lotto.nome || `lotto ${stato.lotto.id}`, quando = daQuanto(stato.lotto.creato_il, adesso);
+  return {testo:nome, quando, titolo:`Ultimo lotto caricato: ${nome}${quando ? " (" + quando + ")" : ""}`};
+}
+// ── ULTIMO LOTTO: FINE
+const LiveClock = React.memo(({lotto, lastSync, syncErr, onRefresh, C}) => {
   const [now, setNow] = React.useState(new Date());
   React.useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(t);
   }, []);
-  const elapsed    = runStart ? Math.floor((now - new Date(runStart)) / 1000) : 0;
-  const elapsedStr = elapsed<60?`${elapsed}s`:elapsed<3600?`${Math.floor(elapsed/60)}m ${elapsed%60}s`:`${Math.floor(elapsed/3600)}h ${Math.floor((elapsed%3600)/60)}m`;
+  const ult        = testoLotto(lotto, now.getTime());
   const secSince   = lastSync ? Math.floor((now - lastSync) / 1000) : null;
   const nextIn     = secSince !== null ? Math.max(0, 10 - secSince) : null;
   return React.createElement(React.Fragment, null,
@@ -3822,12 +3893,9 @@ const LiveClock = React.memo(({runStart, runAttivo, runId, lastSync, syncErr, on
         style:{background:"none",border:`1px solid ${C.border}`,borderRadius:4,padding:"2px 7px",fontSize:10,color:C.muted,cursor:"pointer",lineHeight:1.4,transition:"color 0.2s"},
         onMouseEnter:e=>e.target.style.color="#fff",onMouseLeave:e=>e.target.style.color=C.muted,title:"Forza aggiornamento"}, "↻")
     ),
-    runAttivo
-      ? React.createElement('div', {style:{display:"flex",alignItems:"center",gap:6,color:C.muted}},
-          React.createElement('span', {style:{width:6,height:6,borderRadius:"50%",background:C.green,display:"inline-block",animation:"pulse 2s infinite"}}),
-          React.createElement('span', {style:{color:C.text,fontFamily:"'JetBrains Mono',monospace",fontSize:10}}, runId),
-          React.createElement('span', {style:{fontFamily:"'JetBrains Mono',monospace",minWidth:52,display:"inline-block"}}, `· ${elapsedStr}`))
-      : React.createElement('span', {style:{color:C.muted}}, "Nessun run attivo"),
+    React.createElement('div', {title:ult.titolo, style:{display:"flex",alignItems:"center",gap:6,color:C.muted,fontSize:10,fontFamily:"'JetBrains Mono',monospace"}},
+      React.createElement('span', {style:{color:ult.quando === undefined ? C.muted : C.text,maxWidth:170,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}, ult.testo),
+      ult.quando ? React.createElement('span', {style:{whiteSpace:"nowrap"}}, `· ${ult.quando}`) : null),
     React.createElement('span', {style:{color:C.muted,fontFamily:"'JetBrains Mono',monospace",fontSize:10,minWidth:60,display:"inline-block",textAlign:"right"}},
       now.toLocaleTimeString("it-IT"))
   );
@@ -3873,17 +3941,18 @@ function App() {
   const [tab, setTab]               = useState(_initTab);
   const [manualeRichiesta, setManualeRichiesta] = useState(null);   // {capitolo, n}: n cresce a ogni «?», così torna al capitolo anche a manuale già visto
   const apriManuale = capitolo => { setManualeRichiesta(r => ({capitolo, n:(r?.n || 0) + 1})); setTab("manuale"); };
-  const _savedRun = (() => { try { return JSON.parse(localStorage.getItem("grizzly_multi_run")||"null"); } catch{return null;} })();
-  const [runAttivo, setRunAttivo]   = useState(_savedRun?.runAttivo||false);
-  const [dropzoneMode, setDropzoneMode] = useState(_savedRun ? false : false);
-  const [autoProceedUrl, setAutoProceedUrl] = useState(false);
+  // 22/12/2026: la run e' tolta (vedi ULTIMO LOTTO). Cio' che ne restava nel browser si cancella: altrimenti resta li' per sempre.
+  useEffect(() => {
+    try {
+      localStorage.removeItem("grizzly_multi_run");
+      Object.keys(localStorage).filter(k => k.startsWith("grizzly_hubspot_fired_") || k.startsWith("grizzly_company_fired_")).forEach(k => localStorage.removeItem(k));
+    } catch(e) {}
+  }, []);
+  const [dropzoneMode, setDropzoneMode] = useState(false);
 
   const [urlCheckReady, setUrlCheckReady]   = useState(false); // true dopo fetchUrlSheet
   const urlSheetFetchedRef = React.useRef(false); // evita chiamate multiple per stesso attesa_utente
   const ignoredRunIdRef = React.useRef(null);
-  const [runId, setRunId]           = useState(_savedRun?.runId||null);
-  const [runStart, setRunStart]     = useState(_savedRun?.runStart||null);
-  const [campagna, setCampagna]     = useState(_savedRun?.campagna||"Impianti & Automazioni Nord");
   const [fasi, setFasi]             = useState(FASI_INIT);
   const [log, setLog]               = useState([]);
   const [urls, setUrls]             = useState(DEFAULT_URLS);
@@ -4158,6 +4227,8 @@ function App() {
   const [caricaAperto, setCaricaAperto] = useState(false);
   const [avvisoCarica, setAvvisoCarica] = useState(null);   // il motivo per cui «Carica lista» non parte (nomina la fase attiva)
   const [lottiRegia, setLottiRegia] = useState({letti:false, caricando:false, righe:[], errore:null, manca:false});
+  const ultimoLotto = statoLotto(lotti, lottiNonDisponibili);
+  const filtroUltimo = filtroUltimoLotto(ultimoLotto);   // stringa o null: stabile fra un render e l'altro, sta nelle dipendenze di fetchCounters
   // openImportDati viene chiamata anche da timer e da effetti con closure
   // vecchie: deve leggere l'ambito da un ref, non dallo state.
   // Parte dal valore salvato, non da false: al primo caricamento openImportDati
@@ -4494,16 +4565,9 @@ function App() {
   // Babel compilava senza lamentarsi, perche' e' un errore di esecuzione e non
   // di sintassi: la prova «il JSX compila» non poteva vederlo.
   useEffect(() => { contattiRowsRef.current = contattiRun.rows||[]; }, [contattiRun.rows]);
-  // Vista sui contatti: solo quelli della run corrente oppure tutto il database.
-  // Serve un ref oltre allo stato perche' il refresh automatico ogni 10 secondi
-  // gira fuori dal ciclo di render e leggerebbe un valore vecchio, riportando
-  // la tabella alla sola run corrente subito dopo il cambio.
-  const [contattiTutteRun, setContattiTutteRun] = useState(false);
-  const contattiTutteRunRef = React.useRef(false);
-  // 17/12/2026 (v7.2, secondo giro). AMBITO DI LETTURA DEI CONTATTI: «aperto» (default) = TUTTE le run ma SENZA gli `inviato` (circa 137 righe su
-  // 5.213, ~50 kB: peso x frequenza, perche' si legge a ogni ingresso in Persone) · «corrente» = la run in corso (come prima) · «tutte» = tutto,
-  // inviati compresi (~2,6 MB, solo a richiesta: selettore «Tutte» o clic sul passo «Inviati»). Sono due flag perche' «corrente»/«tutte» c'erano gia'
-  // (`contattiTutteRun`, letto da molti punti): «aperto» ha la precedenza e, se e' acceso, il ts della run non si applica.
+  // AMBITO DI LETTURA DEI CONTATTI (17/12/2026, v7.2): «aperto» (default) = senza gli `inviato` (circa 137 righe su 5.213, ~50 kB: peso x frequenza, si legge a
+  // ogni ingresso in Persone) · «tutte» = inviati compresi (~2,6 MB, solo a richiesta: selettore «Tutte» o clic sul passo «Inviati»). Il ref serve perche' il giro
+  // ogni 10 secondi gira fuori dal ciclo di render. 22/12/2026: la terza voce, «corrente», e' sparita con la run.
   const [contattiSoloAperti, setContattiSoloAperti] = useState(true);
   const contattiSoloApertiRef = React.useRef(true);
   const [contattiSort, setContattiSort] = useState({key:"azienda", dir:"asc"});
@@ -4516,7 +4580,6 @@ function App() {
 
   const [syncErr, setSyncErr]       = useState(false);
   const [prospectingRows, setProspectingRows] = useState([]);
-  const [azSenzaSito, setAzSenzaSito] = useState([]);
   const [classificaCount, setClassificaCount] = useState(null); // null=unknown, 0=done, N=pending
   const hubspotLinkedinUpdFiringRef = React.useRef(false); // guard anti-doppio per sync linkedin_upd
   const autoNuovoFiringRef       = React.useRef(false);  // guard anti-doppio per auto-classifica stato=nuovo
@@ -4592,7 +4655,7 @@ function App() {
   const fetchCountersRunningRef  = React.useRef(false); // mutex — evita esecuzioni concorrenti di fetchCounters
   // Riferimenti stabili alle due funzioni di polling. Servono a far dipendere
   // i loro useEffect dal *montaggio*, non dall'identita' della callback:
-  // fetchCounters e' una useCallback con deps [runStart, tab, codeSubTab],
+  // fetchCounters e' una useCallback con deps [filtroUltimo, tab, codeSubTab],
   // quindi cambiava identita' a ogni cambio di scheda e rimontava gli effect.
   const fetchCountersRef    = React.useRef(null);
   const fetchSheetStatusRef = React.useRef(null);
@@ -5246,11 +5309,7 @@ function App() {
       if (parsed.length > 0) {
         pushLog("info", `URL da valutare: ${parsed.length} da verificare`);
       } else {
-        // Controlla se HubSpot è già stato inviato prima di procedere
-        const hubspotKey = `grizzly_hubspot_fired_${runId}`;
-        if (runId && localStorage.getItem(hubspotKey)) return;
-        pushLog("ok", "✓ Nessun URL da verificare — procedo automaticamente ad HubSpot");
-        setAutoProceedUrl(true);
+        pushLog("ok", "✓ Nessun URL da verificare");
       }
     } catch(e) {
       // fallback silenzioso — usa i dati statici
@@ -5293,16 +5352,17 @@ function App() {
     if (!url || !key) { fetchCountersRunningRef.current = false; return; }
     try {
       const h = {apikey: key, Authorization: `Bearer ${sbBearer()}`, Prefer: "count=exact"};
-      const ts = runStart ? `&creato_il=gte.${encodeURIComponent(runStart)}` : "";
+      // 22/12/2026: i contatori dell'ultimo lotto. Lotto ignoto = nessuna richiesta e «—» (vedi `filtroUltimoLotto`). Le code restano sull'archivio intero.
+      const delLotto = q => filtroUltimo ? fetch(q + filtroUltimo, {headers: h}) : Promise.resolve({ok: false});
       // Le ultime due non sono conteggi ma elenchi, e da quegli elenchi partono
       // azioni: il lancio di Phantom e il sync HubSpot. Troncarli a 500
       // significava lavorare mezzo lotto credendo di averlo finito, quindi si
       // scaricano a pagine. L'ordinamento per id serve allo spareggio.
       const [rAll, rLiOk, rAmb, rEB, rNuovo, rHubspot, rHsErrore, classificataRows, liUpdRows, rPipeline] = await Promise.all([
-        fetch(`${url}/rest/v1/companies?select=id&limit=1${ts}`, {headers: h}),
-        fetch(`${url}/rest/v1/companies?select=id&stato=eq.linkedin_ok&limit=1${ts}`, {headers: h}),
-        fetch(`${url}/rest/v1/companies?select=id&stato=eq.url_ambigua&limit=1${ts}`, {headers: h}),
-        fetch(`${url}/rest/v1/companies?select=id&fonte=eq.Automazione%20Bancadati&linkedin_url_eb=not.is.null&limit=1${ts}`, {headers: h}),
+        delLotto(`${url}/rest/v1/companies?select=id&limit=1`),
+        delLotto(`${url}/rest/v1/companies?select=id&stato=eq.linkedin_ok&limit=1`),
+        delLotto(`${url}/rest/v1/companies?select=id&stato=eq.url_ambigua&limit=1`),
+        delLotto(`${url}/rest/v1/companies?select=id&fonte=eq.Automazione%20Bancadati&linkedin_url_eb=not.is.null&limit=1`),
         // `sito_updated` insieme a `nuovo`: e' lo stato di chi torna dalla coda
         // Siti Mancanti con l'URL corretto, e va classificata davvero. Questo
         // contatore non e' decorativo — decide se avviare il classificatore —
@@ -5311,18 +5371,18 @@ function App() {
         // ma non risultava mai all'avvio automatico: terzo punto in cui le due
         // regole divergevano.
         fetch(`${url}/rest/v1/companies?select=id&stato=in.(nuovo,sito_updated)&settore=is.null&limit=1`, {headers: h}),
-        fetch(`${url}/rest/v1/companies?select=id&stato=eq.hubspot_sync&limit=1${ts}`, {headers: h}),
+        delLotto(`${url}/rest/v1/companies?select=id&stato=eq.hubspot_sync&limit=1`),
         // Le aziende che lo scenario 2 ha dovuto scartare. Vanno contate e
         // annunciate: `hubspot_errore` le toglie dalla coda — che e' lo scopo —
         // ma senza un avviso uscirebbero anche dalla vista.
         fetch(`${url}/rest/v1/companies?select=id&stato=eq.hubspot_errore&limit=1`, {headers: h}),
-        sbTutte(url, h, `companies?select=id,nome&stato=eq.classificata&order=id.asc`),
+        sbTutte(url, h, `companies?select=id,nome,phantom_inviato_il,phantom_esito_il&stato=eq.classificata&order=id.asc`),
         // SENZA il filtro per data. La coda di sincronizzazione e' definita da
         // `stato in STATI_DA_SINCRONIZZARE` (linkedin_upd, settore_aggiornato, linkedin_ko), non da quando l'azienda e' stata creata:
         // incrociare i due criteri fa sparire lavoro reale. Con `creato_il >=
         // runStart` le aziende di import precedenti erano invisibili, la coda
         // risultava vuota e non venivano sincronizzate mai — nemmeno premendo
-        // qualcosa, perche' non comparivano da nessuna parte.
+        // qualcosa, perche' non comparivano da nessuna parte. (La run non c'e' piu' dal 22/12: la coda resta sull'archivio intero.)
         // Accertato il 6 ottobre: 20 aziende ferme in linkedin_upd dal 21-24
         // settembre, in attesa da due settimane senza che nulla lo segnalasse.
         // liUpdRows: il nome e' storico, contiene i TRE stati di STATI_DA_SINCRONIZZARE (21/12/2026).
@@ -5345,9 +5405,11 @@ function App() {
       const nuovo       = rNuovo.ok       ? count(rNuovo)        : 0;
       const hubspot     = rHubspot.ok     ? count(rHubspot)      : 0;
       // Log variazioni contatori
-      const pc = prevCountersRef.current;
+      // 22/12/2026: se e' cambiato il lotto, i numeri di prima sono di un altro: annunciare la differenza sarebbe una variazione finta.
+      const prima_ = prevCountersRef.current;
+      const pc = prima_.lotto === filtroUltimo ? prima_ : {...prima_, az_input:null, az_output:null, exec:null};
       if (az_input !== null && az_input !== pc.az_input && pc.az_input !== null)
-        pushLog("info", `📊 Aziende in DB: ${az_input}`);
+        pushLog("info", `📊 Aziende nell'ultimo lotto: ${az_input}`);
       if (az_output !== null && az_output !== pc.az_output && pc.az_output !== null)
         pushLog("ok", `✓ Company page trovate: ${az_output}${scartati ? ` · ${scartati} ambigue` : ""}`);
       if (exec !== null && exec !== pc.exec && exec > 0 && pc.exec !== null)
@@ -5358,14 +5420,14 @@ function App() {
       const hsErrore = rHsErrore.ok ? count(rHsErrore) : null;
       if (hsErrore !== null && pc.hsErrore !== null && pc.hsErrore !== undefined && hsErrore > pc.hsErrore)
         pushAttenzione(`✕ ${hsErrore - pc.hsErrore} aziend${hsErrore - pc.hsErrore === 1 ? "a scartata" : "e scartate"} dallo scenario 2 (totale in errore: ${hsErrore}) — le trovi col filtro "Errore HubSpot" in Import Dati`);
-      prevCountersRef.current = {az_input, az_output, exec, scartati, hsErrore};
+      prevCountersRef.current = {az_input, az_output, exec, scartati, hsErrore, lotto: filtroUltimo};
       setCounters({az_input, az_output, exec, scartati, mail_ok: null, mail_no: null});
       if (az_output) azOutputRef.current = az_output;
 
       // Auto-completa fase company quando classificata===0 (tutte le ALTA processate da Phantom → linkedin_ok)
       // Non usare nuovo===0: le aziende ALTA passano direttamente nuovo→classificata, quindi nuovo è già 0 da subito
       const companyFaseNow = fasiRef.current.find(f => f.id === "company");
-      if (companyFaseNow?.stato === "in_corso" && classificataRows.length === 0 && runStart) {
+      if (companyFaseNow?.stato === "in_corso" && classificataRows.length === 0) {
         const now = new Date().toISOString();
         pushLog("ok", "✓ Cerca Company Page completato — tutte le aziende processate da Phantom");
         setFaseS("company", "completato", {completato: now, dettaglio: "Phantom completato automaticamente"});
@@ -5387,6 +5449,9 @@ function App() {
       // Precede il classificatore, non Phantom: le aziende che classifica
       // finiscono in `classificata` e Phantom le prende tutte insieme dopo.
       let pipelineInCorso = pipelineOccupata(fasiRef.current, syncDaCodeDalRef.current, Date.now(), lavoroAManoRef.current);
+      // 22/12/2026: anche un `in_corso` del SERVER, di qualunque eta'. Al primo giro dopo il caricamento le fasi locali sono ancora vuote (si applicano in fondo al
+      // giro) e `faseLibera` considera residuo cio' che ha piu' di due ore: una fase ancora al lavoro da tre ore avrebbe fatto partire un secondo lancio.
+      if (!pipelineInCorso && righePipelineGiro) pipelineInCorso = pipelineOccupata(righePipelineGiro.map(r => ({id: r.fase, stato: r.stato})), 0, Date.now(), false);
       // 18/12/2026 (v7.6): PAUSA DI ASSESTAMENTO e stato del SERVER. Il verdetto delle fasi non e' solo locale: una fase chiusa da meno di ASSESTAMENTO_FASE_MS (timbro
       // di pipeline_state) conta ancora come attiva, e una fase che per il server e' in corso lo e' anche se questa pagina non lo sa. Le righe sono quelle che il polling
       // legge GIA' a ogni giro piu' sotto (nessuna lettura in piu'); l'ultima lettura buona vale 5 minuti, poi «non so» = occupata. Vale per classificatore, Phantom e
@@ -5449,14 +5514,7 @@ function App() {
       }
 
       // Auto-Phantom per aziende classificate manualmente da Code→Classificazioni (stato=classificata)
-      // Il guard useEffectGestiraPhantom blocca fetchCounters quando l'useEffect del pipeline
-      // sta per gestire Phantom (classifica appena completata, company ancora bloccato, localStorage non scritto)
-      const classifFaseStato = fasiRef.current.find(f => f.id === 'classifica')?.stato;
-      const companyFaseStato = fasiRef.current.find(f => f.id === 'company')?.stato;
-      const lsKeyCompany = runId ? `grizzly_company_fired_${runId}` : null;
-      const useEffectGestiraPhantom = classifFaseStato === 'completato'
-        && !['in_corso','completato'].includes(companyFaseStato)
-        && lsKeyCompany && !localStorage.getItem(lsKeyCompany);
+      // 22/12/2026: questa e' l'UNICA strada automatica verso Phantom (l'effetto sulla fase classifica e' stato tolto con la run).
       // La scadenza non e' piu' un verdetto. Scaduta l'attesa, l'unica cosa che
       // il tempo autorizza a concludere e' «di questo lotto non si sa piu'
       // niente» — e la conclusione la tira il blocco qui sotto, che ha in mano
@@ -5531,8 +5589,9 @@ function App() {
               // cognome: l'utente decide se rilanciarle. Nessun linkedin_ko
               // scritto per scadenza, mai: un timer non sa se Phantom ha
               // cercato e non ha trovato, o se non ha proprio cercato.
-              const attesa = Date.now() - (phantomLottoDaRef.current || 0);
-              if (phantomLottoDaRef.current && attesa > autoPhantomAttesaRef.current) {
+              // 22/12/2026: lo stesso trattamento, ma SUBITO, se il giro risulta finito in errore (vedi PHANTOM FALLITO).
+              const v = verdettoPhantom({senzaEsito: inLavorazione, righe: righePipelineGiro, lottoDa: phantomLottoDaRef.current, adesso: Date.now(), attesaMs: autoPhantomAttesaRef.current});
+              if (v.azione !== "aspetta") {
                 // Fuori dall'auto-avvio: altrimenti, restando 'classificata',
                 // verrebbero rilanciate al giro successivo e il lotto
                 // abbandonato ricomincerebbe da capo all'infinito.
@@ -5540,9 +5599,21 @@ function App() {
                 salvaAbbandonate();
                 if (!phantomLottoPersoRef.current) {
                   phantomLottoPersoRef.current = true;
+                  const n = inLavorazione.length;
                   const nomi = inLavorazione.slice(0, 15).map(a => a.nome || a.id).join(", ");
-                  const altre = inLavorazione.length > 15 ? ` (+${inLavorazione.length - 15})` : "";
-                  pushLog("warn", `⚠ Phantom: ${inLavorazione.length} aziend${inLavorazione.length===1?"a":"e"} senza esito dopo ${Math.round(attesa/60000)} minuti — lasciate invariate e non piu' riprese in automatico. Per ritentare selezionale in Import Dati e premi 🔄 Phantom: ${nomi}${altre}`);
+                  const altre = n > 15 ? ` (+${n - 15})` : "";
+                  const chi = `${n} aziend${n===1?"a":"e"} senza esito`;
+                  const coda = `lasciate invariate e non piu' riprese in automatico. ${COME_RILANCIARE_PHANTOM}: ${nomi}${altre}`;
+                  if (v.azione === "fallito") {
+                    pushLog("error", `✕ Phantom fallito (${v.motivo}): ${chi} — ${coda}`);
+                    showToast(`✕ Phantom fallito: ${chi}`, C.red);
+                  } else pushLog("warn", `⚠ Phantom: ${chi} dopo ${v.minuti} minuti — ${coda}`);
+                }
+                // La fase non deve restare «Phantom in esecuzione»: bloccherebbe le altre.
+                if (v.azione === "fallito") setFaseS("company", "errore", {dettaglio: v.motivo});
+                else if (v.chiudiFase) {
+                  setFaseS("company", "errore", {dettaglio: v.dettaglio});
+                  sbWritePipelineState("company", "errore", v.dettaglio);
                 }
                 // Le aziende che un esito ce l'hanno non vanno buttate con le
                 // altre: restano in coda e al giro successivo, essendo ormai
@@ -5593,7 +5664,7 @@ function App() {
                 body: JSON.stringify({stato:'linkedin_upd'})
               }).catch(()=>{});
               syncDaCodeDalRef.current = Date.now();   // pipeline occupata finche' Make non chiude
-              callMake(MAKE.hubspot, {secret:MAKE_SECRET, runId:runId||"", runStart:runStart||"", companyIds:conUrl, source:"linkedin_upd"}, "Aggiornamento HubSpot — Aziende classificate da Code")
+              callMake(MAKE.hubspot, {secret:MAKE_SECRET, runId:"", companyIds:conUrl, source:"linkedin_upd"}, "Aggiornamento HubSpot — Aziende classificate da Code")
                 .catch(()=>{});
             }
             if (senzaUrl.length > 0) {
@@ -5612,10 +5683,19 @@ function App() {
           })
           .catch(()=>{}); // errore silenzioso — la pipeline continua
       }
-      else if (!autoPhantomFiringRef.current && !pipelineInCorso && !useEffectGestiraPhantom && !utenteSuCode && !runInitializingRef.current) {
+      else if (!autoPhantomFiringRef.current && !pipelineInCorso && !utenteSuCode && !runInitializingRef.current) {
         // Si escludono le aziende di un lotto gia' dichiarato abbandonato:
         // restano 'classificata', quindi senza questo filtro rientrerebbero
         // nel lotto successivo e il ciclo ricomincerebbe.
+        // 22/12/2026: nemmeno chi e' partito in un giro finito in errore, anche se questa pagina quel lotto non l'ha in memoria (ricarico).
+        const fallite = classificataRows.filter(r => !phantomAbbandonateRef.current.has(r.id) && inviataInGiroFallito(r, righePipelineGiro));
+        if (fallite.length) {
+          fallite.forEach(r => phantomAbbandonateRef.current.add(r.id));
+          salvaAbbandonate();
+          const chi = `${fallite.length} aziend${fallite.length===1?"a":"e"} senza esito`;
+          pushLog("error", `✕ Phantom fallito (${rigaCompany(righePipelineGiro).dettaglio || "finito in errore"}): ${chi} — lasciate invariate e non piu' riprese in automatico. ${COME_RILANCIARE_PHANTOM}: ${fallite.slice(0,15).map(r => r.nome || r.id).join(", ")}${fallite.length > 15 ? ` (+${fallite.length - 15})` : ""}`);
+          showToast(`✕ Phantom fallito: ${chi}`, C.red);
+        }
         const candidate = classificataRows.filter(r => !phantomAbbandonateRef.current.has(r.id));
         const ids  = candidate.map(r => r.id);
         const nomi = candidate.map(r => r.nome).join(", ");
@@ -5707,7 +5787,7 @@ function App() {
           hubspotLinkedinUpdInviateRef.current = new Set(ids);
           const nomi = liUpdRows.map(r => r.nome).join(", ");
           pushLog("info", `↗ Sync HubSpot per ${ids.length} aziend${ids.length===1?"a":"e"}: ${nomi}`);
-          callMake(MAKE.hubspot, {secret:MAKE_SECRET, runId:runId||"", runStart:runStart||"", companyIds:ids, source:"linkedin_upd"}, "Aggiornamento HubSpot — URL ambigue risolte");
+          callMake(MAKE.hubspot, {secret:MAKE_SECRET, runId:"", companyIds:ids, source:"linkedin_upd"}, "Aggiornamento HubSpot — URL ambigue risolte");
           // NON resettare il ref su .finally() — si resetta solo quando liUpdRows torna a 0 (Make ha processato le aziende)
         } else if (!pendingAutoHubspotRef.current) {
           pendingAutoHubspotRef.current = true;
@@ -5723,14 +5803,9 @@ function App() {
         const primaLettura = !pipelineGiaLettoRef.current;
         pipelineGiaLettoRef.current = true;
         if (pipelineRows && pipelineRows.length > 0) {
-          // Applica solo righe più recenti del runStart (evita stati di run precedenti).
-          // Senza runStart — es. classificatore lanciato a mano, o reload dopo che
-          // "Nuova Run" ha azzerato lo stato — NON si scarta tutto: lasciare le fasi
-          // vuote farebbe risultare pipelineInCorso=false e l'auto-avvio partirebbe
-          // anche con Phantom in esecuzione. Si ripiega su una finestra temporale.
-          const FINESTRA_SENZA_RUNSTART = 2 * 60 * 60 * 1000; // 2 ore
-          const limite = runStart ? new Date(runStart) : new Date(Date.now() - FINESTRA_SENZA_RUNSTART);
-          const validRows = pipelineRows.filter(r => r.aggiornato_il && new Date(r.aggiornato_il) >= limite);
+          // 22/12/2026: si applicano TUTTE le righe con un timbro, senza finestra. Una finestra di ore nasconderebbe una fase ancora in corso, e la pipeline
+          // risultando libera partirebbe un secondo lancio.
+          const validRows = pipelineRows.filter(r => r.aggiornato_il);
           if (validRows.length > 0) {
             const pmap = Object.fromEntries(validRows.map(r => [r.fase, r]));
             // Log transizioni di stato
@@ -5760,6 +5835,9 @@ function App() {
               const ps = pmap[f.id];
               if (!ps) return f;
               if (ps.stato === f.stato) return f;
+              // 22/12/2026: `lemlist` in attesa_utente la deduce questa pagina da «hubspot completato» e il server resta «bloccato» (lo scrive l'import). Senza
+              // questa riga ogni giro la riportava indietro, l'effetto la riattivava e la lista aziende (tutta la tabella) si rileggeva ogni 10 secondi.
+              if (f.id === "lemlist" && ps.stato === "bloccato" && f.stato === "attesa_utente" && pmap.hubspot?.stato === "completato") return f;
               return {...f, stato: ps.stato, dettaglio: ps.dettaglio || f.dettaglio,
                 completato: ps.stato === "completato" ? (f.completato || new Date().toISOString()) : f.completato,
                 iniziato:   ps.stato === "in_corso"   ? (f.iniziato   || new Date().toISOString()) : f.iniziato};
@@ -5780,8 +5858,8 @@ function App() {
           if (nuovo > 0 && !classifPausaRef.current && settingsPronteRef.current && !autoNuovoFiringRef.current && !runInitializingRef.current && !pipelineInCorso)
             attese.push({nome: "Classificatore", n: nuovo, esempi: []});
           // Phantom (ramo «Auto-avvio Phantom»)
-          if (!autoPhantomFiringRef.current && !pipelineInCorso && !useEffectGestiraPhantom && !runInitializingRef.current) {
-            const candidate = classificataRows.filter(r => !phantomAbbandonateRef.current.has(r.id));
+          if (!autoPhantomFiringRef.current && !pipelineInCorso && !runInitializingRef.current) {
+            const candidate = classificataRows.filter(r => !phantomAbbandonateRef.current.has(r.id) && !inviataInGiroFallito(r, righePipelineGiro));
             if (candidate.length > 0) attese.push({nome: "Phantom", n: candidate.length, esempi: candidate.map(r => r.nome), qual: "classificat"});
           }
           // sync HubSpot post-Phantom (ramo «Sync HubSpot post-Phantom»)
@@ -5802,7 +5880,7 @@ function App() {
     if (tab === "classificatore" || (tab === "revisione" && codeSubTab === "classificazione")) {
       classifReviewRefreshRef.current?.();
     }
-  }, [runStart, tab, codeSubTab]);
+  }, [filtroUltimo, tab, codeSubTab]);
 
   const fetchProspecting = useCallback(async () => {
     // Migrato a Supabase — i contatti vengono ora da fetchContattiRun
@@ -5860,7 +5938,7 @@ function App() {
       sbWritePipelineState("company","in_corso","Phantom in esecuzione...");
       showToast("✓ Company Page avviato");
     } catch(e) { pushLog("error","✕ Lancio Phantom fallito: " + e.message); }
-  }, [runId, campagna]);
+  }, []);
 
   // ── Rilancia pipeline da Classificatore (classifica → Phantom → HubSpot → Lemlist) ─
   const rilanciClassificatore = useCallback(async () => {
@@ -5898,10 +5976,6 @@ function App() {
         }).catch(()=>{ rilancioCompanyIdsRef.current = []; });
       }
     }
-    if (runId) {
-      localStorage.removeItem(`grizzly_hubspot_fired_${runId}`);
-      localStorage.removeItem(`grizzly_company_fired_${runId}`);
-    }
     // Reset fasi downstream a bloccato (incluso company/Phantom)
     setFaseS("classifica","attesa_utente",{dettaglio:"Rilancio classificatore..."});
     setFaseS("company","bloccato",{dettaglio:""});
@@ -5915,7 +5989,7 @@ function App() {
     pushLog("ok","▶ Pipeline rilancita da Classificatore");
     showToast("✓ Pipeline rilancita da Classificatore");
     // flusso: classifica (stato=attesa_utente→in_corso→completato) → company (Phantom) → hubspot → lemlist
-  }, [sbSettings, runId]);
+  }, [sbSettings]);
 
   // Mantieni ref stabile (usato da fetchCounters per evitare deps circolari)
   useEffect(() => { rilanciClassificatoreRef.current = rilanciClassificatore; }, [rilanciClassificatore]);
@@ -5934,7 +6008,7 @@ function App() {
     // Conta aziende per stato
     // Rilancia fa sempre il percorso classificatore (nuovo/sito_updated → Phantom → HubSpot)
     rilanciClassificatore();
-  }, [runId, runStart, sbWritePipelineState, setFaseS, pushLog, rilanciClassificatore]);
+  }, [sbWritePipelineState, setFaseS, pushLog, rilanciClassificatore]);
 
   // ── Stop forzato Classificatore (via flag Supabase) ──────────────────────────
   const stopClassificatoreForzato = useCallback(async () => {
@@ -5989,19 +6063,17 @@ function App() {
 
   // ── Forza riavvio Company Page (Phantom) ─────────────────────────────────────
   const forzaCompanyPage = useCallback(() => {
-    if (!runId) { showToast("⚠ Nessuna run attiva"); return; }
     pushLog("warn", "⟳ Forza riavvio Phantom Company Page...");
-    localStorage.removeItem(`grizzly_company_fired_${runId}`);
     autoPhantomFiringRef.current = false;
+    phantomLottoDaRef.current = 0;
     setFaseS("company", "in_corso", {iniziato: new Date().toISOString(), dettaglio: "Forza riavvio Company Page..."});
     sbWritePipelineState("company", "in_corso", "Forza riavvio Company Page...");
     showToast("⟳ Phantom riavviato...");
     fetchAzSenzaSitoRef.current?.();
-  }, [runId, setFaseS, sbWritePipelineState, pushLog, showToast]);
+  }, [setFaseS, sbWritePipelineState, pushLog, showToast]);
 
   // ── Forza riavvio HubSpot ─────────────────────────────────────────────────────
   const forzaHubspot = useCallback(async () => {
-    if (!runId) { showToast("⚠ Nessuna run attiva"); return; }
     if (!await webhookPronto("hubspot", "HubSpot")) return;
     // Questo comando salta di proposito la deduplica: serve a ripetere una
     // chiamata che non era andata a buon fine. Ma ogni pressione lancia
@@ -6020,14 +6092,13 @@ function App() {
     }
     localStorage.setItem("grizzly_forza_hubspot_ts", String(Date.now()));
     pushLog("warn", "⟳ Forza riavvio HubSpot...");
-    if (runId) localStorage.setItem(`grizzly_hubspot_fired_${runId}`, '1');
     setFaseS("hubspot", "in_corso", {iniziato: new Date().toISOString(), dettaglio: "Forza aggiornamento HubSpot..."});
     sbWritePipelineState("hubspot", "in_corso", "Forza aggiornamento HubSpot...");
     showToast("⟳ HubSpot in avvio...");
     // Azione manuale esplicita: la deduplica non si applica, ripetere e' l'intento
-    await callMake(MAKE.hubspot, { secret: MAKE_SECRET, runId: runId || "", runStart: runStart || "", companyIds: null }, "Forza Aggiornamento HubSpot", {forza:true});
+    await callMake(MAKE.hubspot, { secret: MAKE_SECRET, runId: "", companyIds: null }, "Forza Aggiornamento HubSpot", {forza:true});
     pushLog("ok", "▶ HubSpot avviato (forza manuale)");
-  }, [runId, runStart, setFaseS, sbWritePipelineState, pushLog, showToast]);
+  }, [setFaseS, sbWritePipelineState, pushLog, showToast]);
 
   // ── Salta fase ─────────────────────────────────────────────────────────────
   // Erano due pulsanti "⏹ Stop" che non fermavano niente: marcavano la fase
@@ -6080,7 +6151,7 @@ function App() {
       setClassificaCount(n);
       return n;
     } catch(e) { return null; }
-  }, [runStart]);
+  }, []);
 
   // ── Contatori code (pannello destro top area) ────────────────────────────────
   const fetchQueueCounts = useCallback(async () => {
@@ -6182,13 +6253,7 @@ function App() {
     setQueueCounts({siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere, codaScraperIds, codaFacebook, loaded:true});
   }, []);
 
-  // carica contatori quando il run è attivo
-  useEffect(() => {
-    if(!runAttivo||!sbReady) return;
-    fetchQueueCounts();
-  }, [runAttivo, sbReady, fetchQueueCounts]);
-
-  // Una lettura dei contatori anche senza run attiva: serve ad avere i numeri
+  // Una lettura dei contatori all'apertura: serve ad avere i numeri
   // delle code appena si apre la pagina. Era nata ogni 20 secondi per seguire
   // il phantom di Maps; abbandonato quello, il ripasso continuo non serve piu'
   // e interrogare il database a vuoto ogni venti secondi e' solo rumore.
@@ -6470,34 +6535,6 @@ function App() {
     }
   }, [fasi, fetchUrlSheet]);
 
-  useEffect(() => {
-    if (autoProceedUrl) {
-      // Lucchetto: il flag resta alzato e riparte quando questa pagina prende il comando.
-      if (!alComandoPer("Avvio HubSpot dopo gli URL")) return;
-      if (!faseLiberaOra("Avvio HubSpot dopo gli URL").libera) return;   // v7.8: pausa di assestamento (il flag resta alzato e l'effetto riparte da `pausaTick`)
-      setAutoProceedUrl(false);
-      // Non procedere se HubSpot è già stato chiamato per questo run
-      if (runId && localStorage.getItem(`grizzly_hubspot_fired_${runId}`)) return;
-      setTimeout(() => continuaDopoUrl(), 1500);
-    }
-  }, [autoProceedUrl, continuaDopoUrl, runId, comando.alComando, pausaTick]);
-
-  // Quando classifica E company sono entrambi completati → avvia HubSpot automaticamente
-  // Guard unico: stato hubspot (se non è bloccato, qualcuno ha già sparato) + localStorage cross-session
-  useEffect(() => {
-    const classificaFase = fasi.find(f => f.id === "classifica");
-    const companyFase    = fasi.find(f => f.id === "company");
-    const hubspotFase    = fasi.find(f => f.id === "hubspot");
-    if (classificaFase?.stato !== "completato") return;
-    if (companyFase?.stato !== "completato") return;
-    if (!["bloccato","in_attesa"].includes(hubspotFase?.stato)) return; // guard stato — previene doppio lancio
-    if (runId && localStorage.getItem(`grizzly_hubspot_fired_${runId}`)) return; // guard cross-session
-    if (!alComandoPer("Avvio HubSpot a classificazione e company page completate")) return;
-    // v7.8: la pausa di assestamento. 18/12: company completato 11:01:48 (Make 1) → hubspot completato 11:01:57 (9 s): partiva da solo, senza guardare niente.
-    if (!faseLiberaOra("Avvio HubSpot a classificazione e company page completate").libera) return;
-    continuaDopoUrl();
-  }, [fasi, runId, continuaDopoUrl, comando.alComando, pausaTick]);
-
   // Quando hubspot completa → attiva lemlist
   useEffect(() => {
     const hubspotFase = fasi.find(f => f.id === "hubspot");
@@ -6517,7 +6554,7 @@ function App() {
     // Aggiorna solo quando lo stato CAMBIA verso attesa_utente/in_corso
     if ((curStato === "attesa_utente" || curStato === "in_corso") && prevStato !== curStato) {
       fetchProspecting();
-      if (runStart) openImportDati(runStart, true);
+      openImportDati(true);
     }
   }, [fasi, fetchProspecting]);
 
@@ -6532,11 +6569,11 @@ function App() {
     const nelGruppo = t => t === "aziende" || t === "persone" || t === "regia";
     const prima = tabPrecedenteRef.current;
     tabPrecedenteRef.current = tab;
-    if (nelGruppo(tab) && !nelGruppo(prima)) { openImportDati(runStart); fetchCounters(); } // fetchCounters triggera subito sync linkedin_upd se presenti
+    if (nelGruppo(tab) && !nelGruppo(prima)) { openImportDati(); fetchCounters(); } // fetchCounters triggera subito sync linkedin_upd se presenti
     // 18/12/2026 (v7.6): l'elenco dei lotti si legge all'ingresso in Aziende (selettore) e in Regia (tabella con i conteggi per gruppo), MAI su timer.
     if (tab === "aziende" && prima !== "aziende") leggiLotti();
     if (tab === "regia" && prima !== "regia") leggiLottiRegia();
-    else if (tab === "aziende" && prima === "persone") openImportDati(runStart);          // come il vecchio bottone «Ricerca Aziende» dentro Leads
+    else if (tab === "aziende" && prima === "persone") openImportDati();          // come il vecchio bottone «Ricerca Aziende» dentro Leads
     if (tab === "database") { openDbAziende(); openImportContatti(); }
     // 17/12/2026 (v7.2, secondo giro): entrando in Persone si legge UNA volta il lavoro aperto di tutte le run (ambito «aperto»: ~137 righe,
     // niente inviati). Prima la scheda non leggeva niente da sola: la tabella restava vuota («clicca ↻») e la barra «Persone da guardare» a «—».
@@ -6546,6 +6583,13 @@ function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
+  // 22/12/2026: l'ultimo lotto si vede da ogni scheda, quindi l'elenco serve anche all'avvio. Una volta per montaggio (App si rimonta a ogni nuovo accesso) e dopo
+  // ogni caricamento: MAI su timer. Se la scheda di partenza e' Aziende o Regia lo legge gia' l'effetto qui sopra: non due volte.
+  useEffect(() => {
+    if (sbReady && tab !== "aziende" && tab !== "regia") leggiLotti();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Legge l'hash all'avvio per aprire la vista corretta (es. #run-leads dall'estensione)
   useEffect(() => {
     const h = window.location.hash.replace('#','');
@@ -6554,21 +6598,11 @@ function App() {
     }
   }, []);
 
-  // Quando import è completato → avvia Classificazione
-  // Guard: stato classifica === 'bloccato' — se è già oltre, non rilanciare
+  // 22/12/2026: qui l'import completato metteva la classificazione in attesa_utente (solo con una run). Tolto: il classificatore parte da fetchCounters quando ci
+  // sono aziende `nuovo`, e una seconda strada sulla stessa fase veniva riportata indietro dal server a ogni giro, con un nuovo avvio ogni volta.
   useEffect(() => {
-    const importFase     = fasi.find(f => f.id === "import");
-    const classificaFase = fasi.find(f => f.id === "classifica");
-    if (importFase?.stato === "completato" && runId) {
-      if (classificaFase?.stato === "bloccato") {
-        setFaseS("classifica", "attesa_utente", {dettaglio:"Azure classificatore in avvio..."});
-        fetchClassificaCount();
-      }
-    }
-    if (importFase?.stato !== "completato") {
-      setClassificaCount(null);
-    }
-  }, [fasi, fetchClassificaCount, runId]);
+    if (fasi.find(f => f.id === "import")?.stato !== "completato") setClassificaCount(null);
+  }, [fasi]);
 
   // Auto-avvio classificazione quando passa ad attesa_utente
   // Guard ref: necessario perché la fetch a Azure è asincrona — tra il trigger e il setFaseS("in_corso")
@@ -6797,36 +6831,6 @@ function App() {
     return () => clearInterval(poll);
   }, [classificaStato, fetchClassificaCount, sbSettings, getSbCreds]);
 
-  // Reset azSenzaSito quando classifica non è più completato
-  useEffect(() => {
-    const classificaFase = fasi.find(f => f.id === "classifica");
-    if (classificaFase?.stato !== "completato") setAzSenzaSito([]);
-  }, [fasi]);
-
-  // Avvia Company Page (Phantom) quando classificazione è completata
-  // Guard 1: stato company — se non è bloccato, qualcuno ha già sparato (cross-render)
-  // Guard 2: localStorage per runId — protegge da reload browser mid-run
-  useEffect(() => {
-    // Questo avvio non passa da fetchCounters: va fermato qui, altrimenti in
-    // pausa Phantom partirebbe comunque appena la classificazione si chiude.
-    if (pausaTuttoRef.current) return;
-    const classificaFase = fasi.find(f => f.id === "classifica");
-    const companyFase    = fasi.find(f => f.id === "company");
-    if (classificaFase?.stato !== "completato" || !runId) return;
-    if (["in_corso","completato","attesa_utente"].includes(companyFase?.stato)) return;
-    const lsKey = `grizzly_company_fired_${runId}`;
-    if (localStorage.getItem(lsKey)) return; // guard silenzioso — Phantom già avviato
-    // Lucchetto, 22/12/2026: era l'unico avvio senza. Va PRIMA di segnare il guard: chi non e' al comando
-    // non lancia e non lascia scritto «gia' avviato». `comando.alComando` fra le dipendenze lo fa ripartire.
-    if (!alComandoPer("Auto-avvio Phantom (company page)")) return;
-    // v7.8: la pausa di assestamento PRIMA di segnare il guard (cosi' l'effetto riparte da solo). 18/12: classifica completato 11:00:40 → `phantom_inviato_il`
-    // 11:00:42 (2 s): questo effetto non guardava niente. Anche la chiusura della classificazione, appena fatta da questa pagina, conta.
-    if (!faseLiberaOra("Auto-avvio Phantom (company page)").libera) return;
-    localStorage.setItem(lsKey, '1');
-    setFaseS("company", "in_corso", {iniziato: new Date().toISOString(), dettaglio: "Ricerca Company Page LinkedIn..."});
-    fetchAzSenzaSito();
-  }, [fasi, runId, fetchAzSenzaSito, comando.alComando, pausaTick]);
-
   // Ref per auto-scroll log
   const logSidebarRef = React.useRef(null);
   const logTabRef     = React.useRef(null);
@@ -6838,8 +6842,8 @@ function App() {
   // Auto-refresh tabella aziende importate quando classificazione completa
   useEffect(() => {
     if (classificaStato !== "completato") return;
-    // refresh rispettando la view attiva: run_attuale filtra per runStart
-    if (runView === 'run_attuale') openImportDati(runStart, true);
+    // solo se la vista attiva e' Aziende
+    if (runView === 'run_attuale') openImportDati(true);
   }, [classificaStato]);
 
   // Auto-refresh tabella aziende importate quando i contatori cambiano (Phantom sta lavorando)
@@ -6891,9 +6895,12 @@ function App() {
     document.addEventListener('mouseup', onUp);
     return () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
   }, []);
+  const contatoriVistiRef = React.useRef(false);
   useEffect(() => {
-    if (!importDatiOpenRef.current) return;
-    if (!runStart) return;
+    // 22/12/2026: il primo numero letto (o quello di un altro lotto) non e' un cambiamento: la lista l'ha appena caricata chi e' entrato nella scheda.
+    const primaVolta = !contatoriVistiRef.current;
+    contatoriVistiRef.current = counters.az_input !== null;
+    if (primaVolta || counters.az_input === null || !importDatiOpenRef.current) return;
     // Refresh silenzioso — non mostra il loader.
     // Passa da openImportDati invece di rifare una fetch propria: quella
     // leggeva al massimo 500 righe della sola run corrente e SOSTITUIVA la
@@ -6901,7 +6908,7 @@ function App() {
     // da qualche migliaio a cinquecento righe, in silenzio, mentre ci si stava
     // lavorando. Qui l'ambito lo decide il selettore, e le pagine si leggono
     // tutte.
-    openImportDati(importTutteRunRef.current ? null : runStart, true);
+    openImportDati(true);
   }, [counters.az_output, counters.scartati, counters.az_input]);
 
   // Tiene i ref allineati all'ultima versione delle callback. Questo effect
@@ -7021,7 +7028,8 @@ function App() {
       const inCoda = vecchi[def.chiave];
       const v = statoFase({fase:def.chiave, coda, ultimaAttivita: l.ultima || null, adesso, alComando,
         piuVecchioInCorso: def.chiave === "phantom" ? piuVecchio : null, inviateSenzaEsito: def.chiave === "phantom" ? nInviate : null, piuVecchioInCoda: inCoda || null,
-        inPausa: pausaTuttoRef.current || classifPausaRef.current, occupataDaAltro});
+        inPausa: pausaTuttoRef.current || classifPausaRef.current, occupataDaAltro,
+        fallitoIl: (r => r && r.stato === "errore" ? r.aggiornato_il : null)(rigaCompany(pipelineServerRef.current.righe))});
       return {chiave:def.chiave, nome:def.nome, coda, ultima: l.ultima || null, misura:def.misura, ...v};
     });
     setPlancia({letta:true, righe, vistoIl:adesso});
@@ -7443,19 +7451,11 @@ function App() {
   };
   const setLoad   = (k,v) => setLoading(p=>({...p,[k]:v}));
 
-  const forceRefresh = useCallback(() => { fetchSheetStatus(); fetchCounters(); if(runAttivo&&sbReady) fetchQueueCounts(); }, [fetchSheetStatus, fetchCounters, fetchQueueCounts, runAttivo, sbReady]);
-
-  // Persisti stato run su localStorage
-  useEffect(() => {
-    if (runAttivo && runId) {
-      localStorage.setItem("grizzly_multi_run", JSON.stringify({runId, runStart, runAttivo, campagna}));
-    }
-  }, [runAttivo, runId, runStart, campagna]);
+  const forceRefresh = useCallback(() => { fetchSheetStatus(); fetchCounters(); if(sbReady) fetchQueueCounts(); }, [fetchSheetStatus, fetchCounters, fetchQueueCounts, sbReady]);
 
   // Firma di una chiamata Make: due chiamate con la stessa firma fanno lo stesso
   // lavoro sugli stessi record, quindi la seconda e' solo credito bruciato.
-  // runId/runStart sono esclusi di proposito: cambiano fra una run e l'altra ma
-  // non cambiano l'effetto sulle aziende indicate.
+  // runId e' escluso di proposito (dal 22/12 e' sempre vuoto): non cambia l'effetto sulle aziende indicate.
   const firmaMake = (url, p={}) => {
     const ids = Array.isArray(p.companyIds) ? [...p.companyIds].sort((a,b)=>a-b).join(",") : String(p.companyIds ?? "");
     return [url, p.source||"", ids, p.ragione_sociale||"", p.linkedin_url||""].join("|");
@@ -7605,7 +7605,7 @@ function App() {
     lottoFiltroRef.current = String(scelta); setLottoFiltro(String(scelta));
     setImportStatoFilter(new Set()); setImportSelected(new Set());
     setTab("aziende");
-    await openImportDati(null);
+    await openImportDati();
   };
   const preparaDaFile = async (file) => {
     pushLog("info", `File: ${file.name}`);
@@ -7733,7 +7733,7 @@ function App() {
       lottoFiltroRef.current = String(res.lottoId); setLottoFiltro(String(res.lottoId));
       setImportStatoFilter(new Set()); setImportSelected(new Set());
       await leggiLotti();
-      await openImportDati(null);
+      await openImportDati();
     } catch (e) {
       pushLog("error", `✕ Carica lista: ${e.message}`); showToast(`✕ ${e.message}`, C.red);
       // Un'eccezione a meta' non deve lasciare l'import «in corso»: bloccherebbe la catena (e le altre fasi) per ore.
@@ -7744,7 +7744,7 @@ function App() {
     }
   };
 
-  const openImportDati = async (sinceTs, silent=false) => {
+  const openImportDati = async (silent=false) => {
     // I refresh automatici (silent) non devono ricaricare la tabella mentre
     // si sta selezionando o modificando. Un aggiornamento chiesto a mano
     // passa comunque: la pausa ferma gli automatismi, non l'utente.
@@ -7754,13 +7754,7 @@ function App() {
     try {
       const {url:sbUrl, key:sbKey} = getSbCreds();
       if (!sbUrl || !sbKey) { if (!silent) setImportDati(p=>({...p, loading:false})); return; }
-      // Con la vista "Tutte le run" attiva il filtro temporale va ignorato,
-      // qualunque cosa passi chi chiama. I refresh automatici — polling,
-      // classificazione completata, cambio fase — passano sempre runStart:
-      // senza questo controllo riportavano la tabella alla sola run corrente
-      // ogni pochi secondi, svuotando la selezione mentre la si stava facendo.
-      // 18/12/2026 (v7.6): il perimetro e' il LOTTO scelto, non la run. `sinceTs` (runStart) resta fra i parametri perche' lo passano ancora molti chiamanti, ma
-      // qui non filtra piu' niente: «run corrente» non esiste piu' in questa pagina.
+      // 18/12/2026 (v7.6): il perimetro e' il LOTTO scelto nel selettore, chiunque chiami (anche i ricaricamenti automatici).
       const filter = filtroLotto(lottoFiltroRef.current);
       const BATCH = 1000;
       let allRows = [], offset = 0, done = false;
@@ -7778,7 +7772,7 @@ function App() {
         // Con un lotto scelto, 400 = la colonna `lotto_id` non c'e' (migration v43 non applicata): niente pagina vuota, si dichiara e si torna a «Tutti».
         if (!r.ok && filter && r.status === 400) {
           setLottiNonDisponibili(true); lottoFiltroRef.current = "tutti"; setLottoFiltro("tutti");
-          return await openImportDati(sinceTs, silent);
+          return await openImportDati(silent);
         }
         const batch = r.ok ? await r.json() : [];
         allRows = allRows.concat(batch);
@@ -7962,8 +7956,7 @@ function App() {
   const CONTATTI_STATI_APERTI = CONTATTI_STATI.split(",").filter(x => x !== "inviato").join(",");
   const perimetroContatti = () => {
     if (contattiSoloApertiRef.current) return `stato=in.(${CONTATTI_STATI_APERTI})`;
-    const ts = (runStart && !contattiTutteRunRef.current) ? `&creato_il=gte.${encodeURIComponent(runStart)}` : "";
-    return `stato=in.(${CONTATTI_STATI})${ts}`;
+    return `stato=in.(${CONTATTI_STATI})`;
   };
   const percorsoContatti = (leggero) => {
     const campi = leggero ? "id,stato" : CONTATTI_SELECT;
@@ -8525,7 +8518,7 @@ function App() {
       // 1.952, fra cui 13 pronti da inviare che nessuno poteva selezionare.
       const h = {apikey:sbKey, Authorization:`Bearer ${sbBearer()}`};
       // L'ambito si fotografa QUI: se mentre si legge qualcuno cambia il selettore, i dati restano etichettati per com'erano chiesti.
-      const ambito = contattiSoloApertiRef.current ? "aperto" : (contattiTutteRunRef.current ? "tutte" : "corrente");
+      const ambito = contattiSoloApertiRef.current ? "aperto" : "tutte";
       const rows = await completaAnagrafica(await sbTutte(sbUrl, h, percorsoContatti()), sbUrl, h);
       // Ambito «aperto»: (1) il numero degli INVIATI viene da un conteggio (head, nessuna riga), (2) il contesto per l'omonimia. Se una delle due
       // letture fallisce fallisce TUTTA la lettura (catch qui sotto): un ⚠ contato senza il contesto, o un numero Inviati inventato, sarebbero
@@ -9358,12 +9351,12 @@ function App() {
     const ids = [...importSelected];
     if (!await customConfirm(`Sincronizzare ${ids.length} aziend${ids.length===1?"a":"e"} su HubSpot?`)) return;
     await callMake(MAKE.hubspot,
-      { secret: MAKE_SECRET, runId: runId || "", runStart: runStart || "", companyIds: ids },
+      { secret: MAKE_SECRET, runId: "", companyIds: ids },
       `Sincronizzazione manuale (${ids.length})`, {forza:true});
     pushLog("ok", `▶ Sincronizzazione HubSpot avviata su ${ids.length} aziend${ids.length===1?"a":"e"}`);
     showToast(`✓ Inviate a HubSpot (${ids.length})`);
     setImportSelected(new Set());
-  }, [importSelected, runId, runStart, customConfirm, pushLog, showToast]);
+  }, [importSelected, customConfirm, pushLog, showToast]);
 
   // ── Rigenera solo l'icebreaker ────────────────────────────────────────────
   // Serve quando l'icebreaker e' sbagliato ma il settore no: riclassificare da
@@ -9447,8 +9440,8 @@ function App() {
     // l'email se manca (cosi' sono arrivate quelle di DB TOSCANA e TECNIMP il
     // 25/11): stesse aziende, stessa regola.
     if (ultimo) await infoAutomatiche(`id=in.(${ids.join(",")})`, "l'icebreaker");
-    await openImportDati(runStart);
-  }, [importSelected, sbSettings, customConfirm, pushLog, showToast, runStart, stopClassificatoreForzato, infoAutomatiche]);
+    await openImportDati();
+  }, [importSelected, sbSettings, customConfirm, pushLog, showToast, stopClassificatoreForzato, infoAutomatiche]);
 
   const rilanciClassificatoreSelezionate = useCallback(async () => {
     if (importSelected.size === 0) { showToast("⚠ Nessuna azienda selezionata"); return; }
@@ -9522,6 +9515,7 @@ function App() {
     autoPhantomFiringRef.current = true;   // blocca sync HubSpot finché Phantom non completa
     autoPhantomFiredAtRef.current = Date.now();
     phantomLottoPersoRef.current = false;
+    phantomLottoDaRef.current = 0;   // 22/12: finche' non arriva il nuovo elenco, l'errore del giro prima non decide niente
     // Il rilancio manuale e' la decisione esplicita che riabilita un'azienda
     // abbandonata: la si toglie dall'elenco, altrimenti l'auto-avvio
     // continuerebbe a saltarla anche dopo che l'utente ha chiesto di riprovare.
@@ -9638,7 +9632,7 @@ function App() {
     // sa quante siano, quindi prima si carica tutto.
     if (!daSelezione && !(importTutteRunRef.current && importDati.open && !importDati.loading)) {
       importTutteRunRef.current = true; setImportTutteRun(true);
-      await openImportDati(null);
+      await openImportDati();
       showToast("Ho caricato tutto l'archivio: guarda il numero delle pronte e premi di nuovo");
       return;
     }
@@ -10086,10 +10080,10 @@ function App() {
       setImportStatoFilter(new Set()); setImportSettoreFilter(""); setImportConfFilter(""); setImportSelected(new Set());
       setImportSearch(q);
       setTab("aziende");
-      if (tab === "aziende" || tab === "regia") openImportDati(null);   // da fuori dal gruppo ci pensa l'effetto d'ingresso
+      if (tab === "aziende" || tab === "regia") openImportDati();   // da fuori dal gruppo ci pensa l'effetto d'ingresso
     } else {
-      contattiSoloApertiRef.current = false; contattiTutteRunRef.current = true;   // prima di cambiare scheda: la lettura li legge subito
-      setContattiSoloAperti(false); setContattiTutteRun(true);
+      contattiSoloApertiRef.current = false;   // prima di cambiare scheda: la lettura li legge subito
+      setContattiSoloAperti(false);
       setPassoFiltro("tutti");
       setContattiSearch(q);
       setTab("persone");
@@ -10446,7 +10440,7 @@ function App() {
         const s = smistaProntiSenzaSelezione(contactIds, id => memoria.get(id), daGuardare);
         const fuori = [
           s.daGuardare.length ? `${s.daGuardare.length} con il ⚠ (guardali nel passo «Da guardare»)` : null,
-          s.nonLetti.length ? `${s.nonLetti.length} non letti in tabella, ⚠ non controllabile (scegli «Lavoro aperto» nel menu Run e riprova)` : null,
+          s.nonLetti.length ? `${s.nonLetti.length} non letti in tabella, ⚠ non controllabile (scegli «Lavoro aperto» nel menu Vista e riprova)` : null,
         ].filter(Boolean).join("; ");
         if (!s.manda.length) {
           pushLog("warn", `⬡ Invio annullato: nessun contatto pronto può partire. Fuori: ${fuori}`);
@@ -10786,7 +10780,7 @@ function App() {
     if (!contactsPayload.length) { pushLog("warn","⬡ Invio annullato: non resta nessun contatto da lanciare"); showToast("⚠ Nessun contatto da inviare"); return; }
     let res;
     try {
-      res = await fetch(MAKE.cercaEmail, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({runId, secret:MAKE_SECRET, contacts: contactsPayload})});
+      res = await fetch(MAKE.cercaEmail, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({runId:"", secret:MAKE_SECRET, contacts: contactsPayload})});
     } catch(e) {
       pushLog("error", `✕ Errore invio contatti a HubSpot + Lemlist: ${e.message}. Non so se Make l'ha ricevuto: restano segnati «lanciati» e non ripartono da soli. Controlla la cronologia dello scenario 3 prima di rimandarli.`);
       showToast("⚠ Non so se Make l'ha ricevuto", C.red);
@@ -11125,6 +11119,9 @@ function App() {
         ricercaEmailInCorsoRef.current = false;
         if (u.errore_fatale) {
           pushLog("error", `✕ Ricerca email interrotta: ${u.errore_fatale}`);
+          // 22/12/2026: quelle trovate prima dello stop sono gia' scritte. NON si rileggono i contatti da qui: la lettura decide anche l'auto-invio, e
+          // dopo uno stop partirebbe posta che oggi resta ferma. Gli invii li decide Alberto.
+          if (u.trovate > 0) pushLog("warn", `⬡ Prima dello stop ne aveva trovate ${u.trovate}: sono già in archivio`);
           return;
         }
         if (u.fase === "nessun fornitore attivo") {
@@ -11142,6 +11139,7 @@ function App() {
           if (u.non_trovate) scarti.push(`${u.non_trovate} senza esito`);
           if (u.saltati_dati_insufficienti) scarti.push(`${u.saltati_dati_insufficienti} saltati per dati insufficienti`);
           if (u.errori_scrittura) scarti.push(`${u.errori_scrittura} cercati ma non salvati`);
+          if (u.non_cercate > 0) scarti.push(`${u.non_cercate} non cercati (fornitori guasti: restano in coda)`);   // 402, 429, rete: nessuno li ha cercati davvero
           if (scarti.length) pushLog("warn", `⬡ ${scarti.join(" · ")}`);
 
           // Riga a parte, e non fra gli scarti: un'email «gia' presente» e'
@@ -11246,27 +11244,14 @@ function App() {
   };
 
   const continuaDopoUrl = async () => {
-    // Anti-rientro sincrono, indipendente da runId. Serve perche' l'useEffect che
-    // lancia HubSpot ha `continuaDopoUrl` fra le dipendenze e la funzione viene
-    // ricreata a ogni render: l'effetto quindi si riesegue di continuo, e la sola
-    // guardia localStorage sparisce nei render in cui runId e' momentaneamente
-    // vuoto (fra il setRunId(null) di Nuova Run e il nuovo id).
-    // v7.6: in questa pagina non c'e' piu' un avvio di run che lo azzeri (avviaRun e «Nuova Run» sono stati tolti); questo percorso a fasi senza run non parte.
+    // Anti-rientro sincrono: un secondo clic mentre il primo lavora non fa niente. Si rilascia nel `finally` (22/12/2026: restava alzato e il pulsante
+    // moriva dopo il primo uso).
     if (continuaDopoUrlRef.current) { return; }
     continuaDopoUrlRef.current = true;
     setLoad("continua", true);
-    if (runId) {
-      const lsKey = `grizzly_hubspot_fired_${runId}`;
-      if (localStorage.getItem(lsKey)) {
-        pushLog("warn", "⚠ Webhook HubSpot già inviato per questo run — ignorato");
-        showToast("⚠ Webhook HubSpot già avviato per questo run");
-        setLoad("continua", false);
-        return;
-      }
-    }
-    if (runId) localStorage.setItem(`grizzly_hubspot_fired_${runId}`, '1');
+    try {
     try { localStorage.removeItem('grizzly_multi_selected'); setProspectingSelected(new Set()); } catch(e) {}
-    if (!await webhookPronto("hubspot", "HubSpot")) { setLoad("continua",false); return; }
+    if (!await webhookPronto("hubspot", "HubSpot")) return;
 
     // Determina QUALI aziende sincronizzare, invece di affidarsi a
     // rilancioCompanyIdsRef — che è popolato solo dal percorso Code e nel flusso
@@ -11315,15 +11300,17 @@ function App() {
       pushLog("info", "ℹ Nessuna azienda da sincronizzare — fase HubSpot saltata");
       setFaseS("hubspot", "completato", {completato: new Date().toISOString(), dettaglio: "Nessuna azienda da sincronizzare"});
       sbWritePipelineState("hubspot", "completato", "Nessuna azienda da sincronizzare");
-      setLoad("continua", false);
       return;
     }
 
-    await callMake(MAKE.hubspot, { secret: MAKE_SECRET, runId: runId || "", runStart: runStart || "", companyIds: idsDaSincronizzare }, "Aggiornamento Hubspot");
+    await callMake(MAKE.hubspot, { secret: MAKE_SECRET, runId: "", companyIds: idsDaSincronizzare }, "Aggiornamento Hubspot");
     setFaseS("hubspot", "in_corso", {iniziato: new Date().toISOString(), dettaglio: `Aggiornamento ${idsDaSincronizzare.length} aziende su HubSpot...`});
     pushLog("ok", `▶ Aggiornamento Hubspot avviato — ${idsDaSincronizzare.length} aziend${idsDaSincronizzare.length===1?"a":"e"}`);
     showToast("✓ Aggiornamento Hubspot avviato");
-    setLoad("continua", false);
+    } finally {
+      continuaDopoUrlRef.current = false;
+      setLoad("continua", false);
+    }
   };
 
   // Qui stavano resolveUrl, skipUrl e checkUnblock: nessuna parte
@@ -11337,7 +11324,7 @@ function App() {
   const launchEmail = async () => {
     const approved = execs.filter(e=>e.approvato===true);
     setLoad("email",true);
-    await callMake(MAKE.cercaEmail,{profiles:approved.map(e=>({nome:e.nome,ruolo:e.ruolo,profileUrl:e.url,azienda:e.azienda})),runId,phantomAgent:PHANTOM.email,secret:MAKE_SECRET},"Lancia Phantom email");
+    await callMake(MAKE.cercaEmail,{profiles:approved.map(e=>({nome:e.nome,ruolo:e.ruolo,profileUrl:e.url,azienda:e.azienda})),runId:"",phantomAgent:PHANTOM.email,secret:MAKE_SECRET},"Lancia Phantom email");
     setFaseS("email","in_corso",{dettaglio:`Phantom email su ${approved.length} profili`});
     pushLog("ok",`🚀 Phantom email lanciato su ${approved.length} profili`);
     showToast(`🚀 Phantom email lanciato su ${approved.length} profili`);
@@ -11543,7 +11530,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.2</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.3</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -11648,7 +11635,7 @@ function App() {
               ⏸ Auto-avvio in pausa <span style={{color:"#86efac"}}>▶ Riprendi</span>
             </button>
           )}
-          <LiveClock runStart={runStart} runAttivo={runAttivo} runId={runId} lastSync={lastSync} syncErr={syncErr} onRefresh={forceRefresh} C={C} />
+          <LiveClock lotto={ultimoLotto} lastSync={lastSync} syncErr={syncErr} onRefresh={forceRefresh} C={C} />
           {/* User info + logout */}
           <div style={{display:"flex",alignItems:"center",gap:6,borderLeft:`1px solid ${C.border}`,paddingLeft:10,marginLeft:2}}>
             <span title={authSession?.user?.email||""} style={{fontSize:10,color:C.muted,maxWidth:190,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
@@ -11698,7 +11685,7 @@ function App() {
           // sono lo stesso (prima la barra escludeva solo gli inviati; ora anche i fermi: un ⚠ su uno scartato o su un invio fallito non chiede niente).
           // `completa` (v7.2, secondo giro): VERO solo se l'ULTIMA lettura andata a buon fine copre tutte le run per gli stati aperti, cioe' e' stata
           // fatta in ambito «aperto» o «tutte» (con «corrente» no). I ⚠ riguardano solo i non inviati, e quelli sono tutti nel lavoro aperto.
-          persone: {rows: contattiRun.rows, tutte: contattiTutteRun, caricando: contattiRun.loading, daGuardare: c => passoDi(c) === "guardare",
+          persone: {rows: contattiRun.rows, tutte: !contattiSoloAperti, caricando: contattiRun.loading, daGuardare: c => passoDi(c) === "guardare",
                     completa: !!contattiRun.loaded && (contattiRun.ambito === "aperto" || contattiRun.ambito === "tutte")},
           referto: giroRefertoRef.ultimoEsito,
           altro: {siti: queueCounts.siti, urlAmbigue: queueCounts.urlAmbigue,
@@ -11723,7 +11710,7 @@ function App() {
           setImportStatoFilter(new Set());
           setTab("aziende");
           // l'effetto d'ingresso nel gruppo rilegge da solo se si arriva da fuori o da Persone; da Aziende/Regia no
-          if (!eraTutte && (tab === "aziende" || tab === "regia")) openImportDati(null);
+          if (!eraTutte && (tab === "aziende" || tab === "regia")) openImportDati();
         };
         const etichetta = {fontSize:9,fontWeight:700,letterSpacing:".06em",textTransform:"uppercase",color:"#64748b",marginBottom:5};
         const casella = (chiave, {v, l, tip, onClick, col}) => {
@@ -11791,7 +11778,7 @@ function App() {
                   casella("guardare", {v:b.daGuardare, l:"Persone da guardare", col:C.yellow,
                     onClick:()=>{ setPassoFiltro("guardare"); setTab("persone"); },
                     tip: b.daGuardare===null
-                      ? "Non posso contarle: le persone in memoria sono quelle della sola run corrente, oppure non sono state ancora lette. Il numero e' completo solo con la vista «Tutte» in Persone. Clic: scheda Persone col filtro."
+                      ? "Non posso contarle: le persone non sono state ancora lette tutte. Il numero e' completo solo con la vista «Tutte» in Persone. Clic: scheda Persone col filtro."
                       : "Persone non ancora inviate con qualcosa da guardare (datore, omonimia o nome d'azienda). Clic: scheda Persone col filtro."}),
                   casella("pronti", {v:b.pronti, l:"Pronti da inviare", col:C.green,
                     onClick:()=>{ setPassoFiltro("pronti"); setTab("persone"); },
@@ -12206,7 +12193,7 @@ function App() {
                           <span aria-hidden="true" style={{alignSelf:"stretch",width:1,background:C.border,margin:"0 6px"}}/>
                           <button onClick={deleteImportSelected} disabled={!importSelected.size} title={importSelected.size ? "Cancella dall'archivio le aziende selezionate. Non si disfa; chiede conferma." : "Seleziona prima le righe da eliminare"}
                             style={{...BTN.base,...(importSelected.size ? BTN.rosso : BTN.spento),cursor:importSelected.size?"pointer":"not-allowed",fontSize:10,padding:"2px 8px"}}>🗑 {importSelected.size>0?`Elimina (${importSelected.size})`:"Elimina"}</button>
-                          <button onClick={()=>openImportDati(runStart)} style={{fontSize:10,color:C.accent,background:C.accentDim,border:`1px solid rgba(59,130,246,.3)`,borderRadius:3,padding:"2px 8px",cursor:"pointer"}}>⟳ Aggiorna</button>
+                          <button onClick={()=>openImportDati()} style={{fontSize:10,color:C.accent,background:C.accentDim,border:`1px solid rgba(59,130,246,.3)`,borderRadius:3,padding:"2px 8px",cursor:"pointer"}}>⟳ Aggiorna</button>
                           <button onClick={()=>setImportFullscreen(f=>!f)} style={{fontSize:10,color:C.muted,background:"transparent",border:`1px solid ${C.border}`,borderRadius:3,padding:"2px 8px",cursor:"pointer"}} title={importFullscreen?"Esci da schermo intero":"Schermo intero"}>{importFullscreen?"⤡":"⤢"}</button>
                         </div>
                       </div>
@@ -12347,7 +12334,7 @@ function App() {
                                               if (!importTutteRunRef.current) {
                                                 importTutteRunRef.current = true;
                                                 setImportTutteRun(true);
-                                                await openImportDati(null);
+                                                await openImportDati();
                                               }
                                             }
                                           }}
@@ -12389,7 +12376,7 @@ function App() {
                                               if (!importTutteRunRef.current) {
                                                 importTutteRunRef.current = true;
                                                 setImportTutteRun(true);
-                                                await openImportDati(null);
+                                                await openImportDati();
                                               }
                                             }
                                           }}
@@ -12458,7 +12445,7 @@ function App() {
                                       const v = e.target.value;
                                       lottoFiltroRef.current = v; setLottoFiltro(v);
                                       setImportSelected(new Set());
-                                      await openImportDati(null);
+                                      await openImportDati();
                                     }}
                                     title={lottiNonDisponibili ? MSG_MANCA_V43 : lotti.errore ? "Non ho potuto leggere l'elenco dei lotti: resta «Tutti i lotti»." : "Quale lista caricata guardare: ogni azienda sa da quale lotto viene."}
                                     style={{padding:"3px 7px",borderRadius:5,border:`1px solid ${scelto?"#3b82f6":"rgba(148,163,184,0.25)"}`,background:"#0d1117",color:scelto?"#93c5fd":C.text,fontSize:10,cursor:lottiNonDisponibili?"default":"pointer",maxWidth:260}}>
@@ -12490,7 +12477,7 @@ function App() {
                                       if (!importTutteRunRef.current) {
                                         importTutteRunRef.current = true;
                                         setImportTutteRun(true);
-                                        await openImportDati(null);
+                                        await openImportDati();
                                       }
                                     }
                                   }}
@@ -12763,18 +12750,15 @@ function App() {
                           {/* Stesso selettore di Ricerca Aziende: senza, i contatti delle
                               run passate restavano invisibili e non c'era modo di
                               rimandarli a HubSpot o Lemlist dall'interfaccia. */}
-                          <Selettore label="Run" valore={contattiSoloAperti?"aperto":(contattiTutteRun?"tutte":"corrente")}
+                          <Selettore label="Vista" valore={contattiSoloAperti?"aperto":"tutte"}
                             opzioni={[
-                              {v:"aperto",   testo:"Lavoro aperto", titolo:"Tutte le run, senza gli inviati: quello che aspetta ancora qualcosa (si legge all'ingresso)"},
-                              {v:"corrente", testo:"Corrente", titolo:"Solo i contatti trovati in questa run"},
-                              {v:"tutte",    testo:"Tutte",    titolo:"Tutti i contatti del database, di qualunque run, inviati compresi (circa 2,6 MB)"},
+                              {v:"aperto",   testo:"Lavoro aperto", titolo:"Senza gli inviati: quello che aspetta ancora qualcosa (si legge all'ingresso)"},
+                              {v:"tutte",    testo:"Tutte",    titolo:"Tutti i contatti del database, inviati compresi (circa 2,6 MB)"},
                             ]}
                             onChange={async v=>{
-                              if (v==="aperto" ? contattiSoloAperti : (!contattiSoloAperti && (v==="tutte")===contattiTutteRun)) return;
+                              if ((v==="aperto") === contattiSoloAperti) return;
                               contattiSoloApertiRef.current = v==="aperto";   // subito: il fetch li legge ora
-                              contattiTutteRunRef.current = v==="tutte";
                               setContattiSoloAperti(v==="aperto");
-                              setContattiTutteRun(v==="tutte");
                               await fetchContattiRun();
                             }} C={C}/>
                           {/* La X non e' un vezzo: la casella resta piena fra un
@@ -12878,8 +12862,8 @@ function App() {
                             <button onClick={async ()=>{
                                 // «Inviati» in ambito «aperto»: le righe inviate si leggono SOLO a richiesta, come prima (circa 2,6 MB): si passa a «tutte».
                                 if (x.k === "inviati" && soloAperto && passoFiltro !== "inviati") {
-                                  contattiSoloApertiRef.current = false; contattiTutteRunRef.current = true;
-                                  setContattiSoloAperti(false); setContattiTutteRun(true);
+                                  contattiSoloApertiRef.current = false;
+                                  setContattiSoloAperti(false);
                                   setPassoFiltro("inviati");
                                   await fetchContattiRun();
                                   return;
@@ -12887,7 +12871,7 @@ function App() {
                                 setPassoFiltro(f => f===x.k ? null : x.k);
                               }}
                               title={n===null ? "Non ho ancora letto le persone (o la lettura e' fallita): premi ↻ Aggiorna."
-                                              : (x.k === "inviati" && soloAperto ? "Inviati: " + n + " (conteggio). Clic: legge le righe inviate di tutte le run (circa 2,6 MB) e le mostra."
+                                              : (x.k === "inviati" && soloAperto ? "Inviati: " + n + " (conteggio). Clic: legge le righe inviate (circa 2,6 MB) e le mostra."
                                                                                   : `${x.nome}: ${n}. Clic: mostra solo questo passo nella tabella; un secondo clic lo spegne.`)}
                               style={{display:"flex",flexDirection:"column",alignItems:"flex-start",width:"100%",padding:"6px 10px",borderRadius:8,textAlign:"left",cursor:"pointer",
                                 border:`1px ${(x.k==="fermi"||x.k==="azienda")?"dashed":"solid"} ${on?x.col:"rgba(148,163,184,0.2)"}`,
@@ -12954,8 +12938,7 @@ function App() {
                             </div>
                             <div style={{fontSize:9,color:C.muted,marginTop:5}}>
                               Tabella: {descrFiltro}.
-                              {caricati && contattiRun.ambito === "corrente" && " I numeri sono quelli della sola run corrente, non dell'archivio: scegli «Lavoro aperto» nel selettore Run."}
-                              {soloAperto && " Letto il lavoro aperto di tutte le run; gli Inviati sono un conteggio, le righe si leggono con un clic sul passo."}
+                              {soloAperto && " Letto il lavoro aperto; gli Inviati sono un conteggio, le righe si leggono con un clic sul passo."}
                               {!caricati && " Le persone non sono ancora state lette: ↻ Aggiorna."}
                             </div>
                           </div>
@@ -13211,18 +13194,13 @@ function App() {
                 </div>
               );
             })()}
-            {!runAttivo?(
-              <div style={{width:"100%",flexShrink:0,maxWidth:900,margin:"0 auto",padding:"24px 20px",fontSize:12,color:C.muted,lineHeight:1.6}}>
-                Nessuna run: le code (classificazione, Phantom, HubSpot) lavorano sull'archivio intero, non su una lista. Per portare dentro una lista nuova: Aziende → 📥 Carica lista (diventa un lotto, non azzera niente).
-              </div>
-            ):(
               <div style={{display:"flex",flexDirection:"column",gap:16,flexShrink:0,overflow:"visible",position:"relative"}}>
               <div style={{display:"flex",gap:0,alignItems:"flex-start",position:"relative",flexShrink:0}}>
                 <div style={{flex:1,minWidth:0,display:"flex",flexDirection:"column",position:"relative",paddingRight:logWidth+16,maxHeight:"calc(100vh - 250px)",overflowY:"auto"}}>
                 {/* La riga «Adesso» (3/12/2026) e' salita nella barra fissa, «Grizzly sta…», visibile da ogni scheda (v7.1, 17/12/2026). */}
-                {/* ── TOP AREA: Run corrente | Da gestire ── */}
+                {/* ── TOP AREA: Ultimo lotto | Da gestire ── */}
                 <div style={{display:"grid",gridTemplateColumns:topAperto?"1fr 1px 1fr":"1fr",background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,overflow:"hidden",marginBottom:16,flexShrink:0}}>
-                  {/* Pannello sinistro — Run corrente */}
+                  {/* Pannello sinistro — Ultimo lotto */}
                   <div style={{padding:"14px 16px"}}>
                     {/* La riga compatta. Gli zeri restano SCRITTI, solo smorzati:
                         nasconderli vorrebbe dire non distinguere «ho guardato e
@@ -13257,7 +13235,7 @@ function App() {
                     )}
                     {topAperto && (
                     <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
-                      <div style={{fontSize:9,fontWeight:700,letterSpacing:"0.1em",color:C.muted,textTransform:"uppercase"}}>Run corrente</div>
+                      <div style={{fontSize:9,fontWeight:700,letterSpacing:"0.1em",color:C.muted,textTransform:"uppercase"}}>Ultimo lotto</div>
                       <button onClick={cambiaTop} title="Chiudi i contatori in una riga"
                         style={{...BTN.base,...BTN.grigio,padding:"2px 7px",fontSize:10}}>▾ Chiudi</button>
                     </div>)}
@@ -13362,7 +13340,7 @@ function App() {
                       const isDone   = fase.stato==="completato";
                       const isWait   = (fase.stato==="in_attesa"||fase.stato==="bloccato")&&!isLemlistActive;
                       return (
-                        <div key={fase.id} onClick={()=>openImportDati(runStart)} style={{
+                        <div key={fase.id} onClick={()=>openImportDati()} style={{
                           cursor:"pointer",
                           background: isDone?"rgba(34,197,94,0.05)":isActive?"rgba(59,130,246,0.07)":C.surface,
                           border: isActive?`2px solid ${cfg.color}`:`1px solid ${isDone?"rgba(34,197,94,0.2)":C.border}`,
@@ -13467,26 +13445,6 @@ function App() {
                     })})()}
                   </div>
 
-                  {/* ── BANNER AZIENDE SENZA SITO ── */}
-                  {azSenzaSito.length>0&&(
-                    <div style={{background:"rgba(245,158,11,0.08)",border:"1px solid rgba(245,158,11,0.35)",borderRadius:6,padding:"12px 16px",display:"flex",flexDirection:"column",gap:8}}>
-                      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}>
-                        <div>
-                          <div style={{fontSize:12,fontWeight:700,color:"#fbbf24",marginBottom:2}}>⚠️ Aziende senza sito web ({azSenzaSito.length})</div>
-                          <div style={{fontSize:10,color:C.muted}}>Queste aziende non hanno un sito web — aggiungilo prima di procedere</div>
-                        </div>
-                        <div style={{display:"flex",gap:8,flexShrink:0}}>
-                          <button onClick={()=>{ if(runId) localStorage.removeItem(`grizzly_company_fired_${runId}`); fetchAzSenzaSito();}} style={{padding:"6px 14px",fontSize:11,fontWeight:700,color:"#fff",background:"linear-gradient(135deg,#d97706,#f59e0b)",border:"none",borderRadius:5,cursor:"pointer"}}>▶ Continua</button>
-                        </div>
-                      </div>
-                      <div style={{display:"flex",flexDirection:"column",gap:3,maxHeight:120,overflowY:"auto"}}>
-                        {azSenzaSito.map((az,i)=>(
-                          <div key={i} style={{fontSize:10,color:"#fcd34d",fontFamily:"'JetBrains Mono',monospace"}}>• {az.a}</div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   {/* ── BANNER AZIONI ── */}
                   {fasi.find(f=>f.id==="url_check")?.stato==="attesa_utente" && urlCheckReady && urls.filter(u=>u.stato==="pending").length>0&&(
                     <div style={{background:"rgba(249,115,22,0.08)",border:"1px solid rgba(249,115,22,0.35)",borderRadius:6,padding:"12px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
@@ -13536,7 +13494,7 @@ function App() {
                             }
                             const j = await r.json().catch(() => ({}));
                             if (j.status==="avviato") {
-                              pushLog("ok","▶ Classificazione avviata su Azure — tutte le aziende senza settore, non solo quelle della run");
+                              pushLog("ok","▶ Classificazione avviata su Azure — tutte le aziende senza settore, non solo quelle dell'ultimo lotto");
                               showToast("✓ Classificazione avviata");
                               setFaseS("classifica","in_corso",{iniziato:new Date().toISOString(),dettaglio:"Azure classificatore in esecuzione..."});
                               sbWritePipelineState("classifica","in_corso","Azure classificatore in esecuzione...");
@@ -13544,7 +13502,7 @@ function App() {
                               showToast(`ℹ ${j.status}`);
                             }
                           } catch(e) { showToast("✕ Errore avvio classificazione: "+e.message); }
-                        }} title="Classifica TUTTE le aziende senza settore, comprese quelle di run precedenti rimesse in coda"
+                        }} title="Classifica TUTTE le aziende senza settore, comprese quelle di lotti precedenti rimesse in coda"
                         style={{padding:"8px 18px",fontSize:11,fontWeight:700,color:"#fff",background:"linear-gradient(135deg,#7c3aed,#a855f7)",border:"none",borderRadius:5,cursor:"pointer",alignSelf:"flex-start"}}>
                           ▶ Avvia Classificazione (tutta la coda)
                         </button>
@@ -13623,7 +13581,6 @@ function App() {
                 </div>
               </div>
               </div>
-            )}
           </div>
         )}
 
@@ -15553,7 +15510,7 @@ function App() {
               Incolla gli id Supabase della tabella <b>{selezionaDaElenco.dove==="contatti" ? "contacts" : "companies"}</b>:
               vanno bene virgole, spazi, a capo o una colonna copiata dal risultato di una
               query. Se gli id non sono fra le righe caricate, la vista passa da sola a
-              tutte le run e riprova — e i filtri che nasconderebbero la selezione vengono tolti.
+              la vista «Tutte» e riprova — e i filtri che nasconderebbero la selezione vengono tolti.
             </div>
             <textarea autoFocus value={selezionaDaElenco.testo}
               onChange={e=>setSelezionaDaElenco(s=>({...s, testo:e.target.value, esito:null}))}
@@ -15591,12 +15548,10 @@ function App() {
                     let righe = contattiRowsRef.current || [];
                     let mappa = new Map(righe.map(r=>[String(r.id), r.id]));
                     let mancanti = chiesti.filter(id=>!mappa.has(id));
-                    if (mancanti.length && (!contattiTutteRunRef.current || contattiSoloApertiRef.current)) {
-                      contattiTutteRunRef.current = true;
-                      setContattiTutteRun(true);
+                    if (mancanti.length && contattiSoloApertiRef.current) {
                       contattiSoloApertiRef.current = false;   // v7.2: da «lavoro aperto» a tutto, inviati compresi
                       setContattiSoloAperti(false);
-                      pushLog("info","⌸ Contatti non caricati — passo a tutte le run");
+                      pushLog("info","⌸ Contatti non caricati — passo alla vista «Tutte»");
                       const nuove = await fetchContattiRun();
                       righe = nuove && nuove.length ? nuove : (contattiRowsRef.current || righe);
                       mappa = new Map(righe.map(r=>[String(r.id), r.id]));
@@ -15627,7 +15582,7 @@ function App() {
                   if (mancanti.length && lottoFiltroRef.current !== "tutti") {
                     lottoFiltroRef.current = "tutti"; setLottoFiltro("tutti");
                     pushLog("info","⌸ Righe non caricate — passo a tutti i lotti");
-                    await openImportDati(null);
+                    await openImportDati();
                     righe = importDatiRowsRef.current || righe;
                     mappa = new Map(righe.map(r=>[String(r.id), r.id]));
                     mancanti = chiesti.filter(id=>!mappa.has(id));
