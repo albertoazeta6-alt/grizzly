@@ -95,21 +95,89 @@ const SHEET_API  = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?t
 // cancellati. `company` (scenario 1, Cerca Company Page) non e' un'omissione:
 // quello scenario lo chiama Phantombuster a fine esecuzione, Grizzly non lo
 // invoca mai — il valore veniva caricato e poi non usato da nessuno.
-let MAKE = {
-  hubspot:    "",
-  cercaEmail: "",
-};
-
-// Il secret condiviso con i filtri degli scenari Make. Sta in `settings`, non
-// qui: questo file e' pubblico su GitHub Pages, e un segreto scritto in una
-// pagina pubblica non e' un segreto.
-let MAKE_SECRET = "";
-let PHANTOM = {
+// ── VALORI IN MEMORIA: INIZIO ─────────────────────────────────────────────
+// 22/12/2026 (v9.1): MAKE, MAKE_SECRET e PHANTOM stanno fuori dallo stato di React, quindi rimontare App non li svuota. Al cambio utente li
+// riporta qui `azzeraImpostazioni()`; i valori iniziali sono scritti in questo posto solo.
+const MAKE_INIZIALE = {hubspot:"", cercaEmail:""};
+const MAKE_SECRET_INIZIALE = "";
+const PHANTOM_INIZIALE = {
   companyFinder: "163962132206802",
   urlValutare:   "128044396945588",
   dipendenti:    "2957075371643920",
   email:         "7176684592672454",
 };
+let MAKE = {...MAKE_INIZIALE};
+
+// Il secret condiviso con i filtri degli scenari Make. Sta in `settings`, non
+// qui: questo file e' pubblico su GitHub Pages, e un segreto scritto in una
+// pagina pubblica non e' un segreto.
+let MAKE_SECRET = MAKE_SECRET_INIZIALE;
+let PHANTOM = {...PHANTOM_INIZIALE};
+
+function azzeraImpostazioni() {
+  Object.assign(MAKE, MAKE_INIZIALE);
+  MAKE_SECRET = MAKE_SECRET_INIZIALE;
+  Object.assign(PHANTOM, PHANTOM_INIZIALE);
+}
+
+// Un valore appena SALVATO vale subito anche qui: prima la memoria restava quella vecchia fino al ricaricamento (`loadSettings` non
+// gira dopo un salvataggio, e comunque non copia i vuoti).
+function applicaImpostazione(chiave, valore) {
+  if (chiave === "make_webhook_hubspot") MAKE.hubspot = valore;
+  if (chiave === "make_webhook_email")   MAKE.cercaEmail = valore;
+  if (chiave === "make_secret")          MAKE_SECRET = valore;
+  const ph = {phantom_company_finder:"companyFinder", phantom_dipendenti:"dipendenti", phantom_email:"email"}[chiave];
+  if (ph) PHANTOM[ph] = valore || PHANTOM_INIZIALE[ph];
+}
+// ── VALORI IN MEMORIA: FINE
+
+// ── VALIDA IMPOSTAZIONI: INIZIO ───────────────────────────────────────────
+// 22/12/2026: a campi vuoti Chrome li ha compilati con email e password, con «Salva» acceso. Un valore che non puo' essere giusto non si scrive.
+const testoImpostazione = v => typeof v === "string" ? v.trim() : v;
+
+// Testo dell'errore, o null se il valore si puo' salvare. `openai_model` vuoto e' un valore vero in archivio: le chiavi non elencate passano.
+function erroreImpostazione(chiave, valore) {
+  const v = String(valore ?? "").trim();
+  if (chiave.startsWith("make_webhook_")) {
+    if (!v) return chiave === "make_webhook_email" || chiave === "make_webhook_hubspot" ? "Il webhook non può restare vuoto" : null;
+    return /^https:\/\/hook\.[a-z0-9.-]+\/[A-Za-z0-9]+$/.test(v) ? null : "Non è un webhook di Make (https://hook.…/codice)";
+  }
+  if (chiave === "azure_agent_url") return /^https:\/\/[^\s@]+$/.test(v) ? null : "L'URL dell'agente deve cominciare con https:// e non avere spazi né @";
+  if (chiave === "make_secret") return !v ? "Il secret non può restare vuoto" : /[\s@]/.test(v) ? "Il secret non può contenere spazi né @" : null;
+  if (chiave === "phantom_company_finder") return /^\d*$/.test(v) ? null : "L'ID di Phantom è fatto di sole cifre";
+  return null;
+}
+
+// La domanda da fare prima di salvare (cosa smette di funzionare), o null.
+function avvisoImpostazione(chiave, etichetta, prima, dopo) {
+  const a = String(prima ?? "").trim(), b = String(dopo ?? "").trim();
+  if (a === b) return null;
+  if (chiave === "make_secret") return "Cambiare il secret degli scenari?\n\nSe non è identico a quello scritto nei filtri di Make, gli scenari scartano ogni invio senza dirlo: contatti e aziende non arrivano più a HubSpot e Lemlist.";
+  if (!a || b) return null;
+  return `Svuotare «${etichetta}»?\n\n` + (chiave === "phantom_company_finder"
+    ? "Grizzly tornerà a usare l'ID di riserva scritto nella pagina, che può non essere più quello giusto."
+    : "Quello che usa questo valore smette di funzionare finché non lo riscrivi.");
+}
+
+// «Importa»: prima si controllano TUTTE le voci, poi si scrive. Con una sbagliata non si scrive niente.
+async function importaImpostazioni(settings, scrivi) {
+  const voci = Object.entries(settings)
+    .filter(([chiave]) => chiave !== "pagina_al_comando" && chiave !== "stop_classificatore")   // non sono impostazioni
+    .map(([chiave, valore]) => [chiave, testoImpostazione(valore)]);
+  for (const [chiave, valore] of voci) {
+    const errore = erroreImpostazione(chiave, valore);
+    if (errore) return {ok:false, errore:`${chiave}: ${errore}`, scritte:{}};
+  }
+  // `scrivi` risponde false se il database rifiuta: ci si ferma e si dice cosa e' gia' passato, invece di «importate».
+  const scritte = {};
+  for (const [chiave, valore] of voci) {
+    if (await scrivi(chiave, valore) === false)
+      return {ok:false, errore:`${chiave}: scrittura non riuscita`, scritte};
+    applicaImpostazione(chiave, valore); scritte[chiave] = valore;
+  }
+  return {ok:true, errore:null, scritte};
+}
+// ── VALIDA IMPOSTAZIONI: FINE
 
 // ── CLASSIFICAZIONE ───────────────────────────────────────────────────────────
 const SETTORI_CLASS = ["Facility management","Ascensori","Gru","Carrelli","Fotovoltaico",
@@ -146,6 +214,39 @@ function sbBearer() {
   } catch(e) {}
   return getSbCreds().key;   // prima del login: serve per raggiungere /auth
 }
+
+// ── SESSIONE: INIZIO ──────────────────────────────────────────────────────
+// 22/12/2026 (v9.1): riaprendo la pagina col token scaduto le prime letture prendevano 401 e il profilo restava «non verificato». Il
+// rinnovo sta qui, una funzione sola: la usano `Radice` (prima di montare App) e il giro ogni minuto di App.
+const leggiSessione = () => { try { return JSON.parse(localStorage.getItem('grizzly_multi_auth') || 'null'); } catch(e) { return null; } };
+const daRinnovare = s => !!s && Date.now() >= (s.expires_at||0)*1000 - 5*60*1000;   // scade entro 5 minuti
+
+// Una richiesta sola per token: se `Radice` monta App dopo i 10 s, App aspetta la stessa invece di spendere due volte il refresh token.
+let rinnovoInVolo = null;   // {token, esito}
+async function rinnovaSessione(sessione) {
+  const {url, key} = getSbCreds();
+  if (!sessione || !url || !key) return sessione;
+  if (rinnovoInVolo?.token !== sessione.refresh_token) {
+    const esito = (async () => {
+      try {
+        const r = await fetch(`${url}/auth/v1/token?grant_type=refresh_token`, {
+          method:'POST', headers:{'Content-Type':'application/json', apikey:key},
+          body: JSON.stringify({refresh_token:sessione.refresh_token})
+        });
+        if (!r.ok) { localStorage.removeItem('grizzly_multi_auth'); return null; }
+        const data = await r.json();
+        const s = {access_token:data.access_token, refresh_token:data.refresh_token, expires_at:data.expires_at, user:data.user||sessione.user};
+        localStorage.setItem('grizzly_multi_auth', JSON.stringify(s));
+        return s;
+      } catch(e) { return undefined; }   // rete giu': si tiene la vecchia
+      finally { rinnovoInVolo = null; }
+    })();
+    rinnovoInVolo = {token:sessione.refresh_token, esito};
+  }
+  const nuova = await rinnovoInVolo.esito;
+  return nuova === undefined ? sessione : nuova;
+}
+// ── SESSIONE: FINE
 
 // ── QUANTO TRAFFICO FACCIAMO VERSO SUPABASE ───────────────────────────────
 //
@@ -625,7 +726,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.0";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.1";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1231,15 +1332,21 @@ const Selettore = ({label, valore, opzioni, onChange, C}) => (
   </span>
 );
 
-const SettingRow = ({chiave,label,tipo="text",placeholder="",settingEdit,setSettingEdit,sbSettings,setSbSettings,sbSaving,setSbSaving,showToast}) => {
+const SettingRow = ({chiave,label,tipo="text",placeholder="",settingEdit,setSettingEdit,sbSettings,setSbSettings,sbSaving,setSbSaving,showToast,conferma}) => {
   const val = settingEdit[chiave]!==undefined ? settingEdit[chiave] : (sbSettings[chiave]||"");
   const dirty = settingEdit[chiave]!==undefined && settingEdit[chiave]!==(sbSettings[chiave]||"");
   const saving = !!sbSaving[chiave];
   const C2 = {accent:"#3b82f6",accentDim:"rgba(59,130,246,0.12)",green:"#22c55e",greenDim:"rgba(34,197,94,0.10)",border:"#1e2a3a",text:"#cbd5e1",muted:"#4b5e78"};
   const save = async () => {
+    // 22/12/2026 (v9.1): si controlla e si salva senza spazi ai bordi; un valore che non puo' essere giusto non si scrive.
+    const nuovo = testoImpostazione(settingEdit[chiave]), prima = sbSettings[chiave]||"";
+    const errore = erroreImpostazione(chiave, nuovo);
+    if (errore) { if(showToast) showToast(`⚠ ${errore}: non ho salvato`,"#f59e0b"); return; }
+    const domanda = avvisoImpostazione(chiave, label, prima, nuovo);
+    if (domanda && !await conferma(domanda)) return;
     setSbSaving(s=>({...s,[chiave]:true}));
-    const ok = await saveSetting(chiave, settingEdit[chiave]);
-    if(ok){ setSbSettings(s=>({...s,[chiave]:settingEdit[chiave]})); setSettingEdit(s=>{const n={...s};delete n[chiave];return n;}); if(showToast) showToast("✓ Salvato"); }
+    const ok = await saveSetting(chiave, nuovo);
+    if(ok){ applicaImpostazione(chiave, nuovo); setSbSettings(s=>({...s,[chiave]:nuovo})); setSettingEdit(s=>{const n={...s};delete n[chiave];return n;}); if(showToast) showToast("✓ Salvato"); }
     else { if(showToast) showToast("⚠ Errore salvataggio — controlla connessione Supabase","#f59e0b"); }
     setSbSaving(s=>({...s,[chiave]:false}));
   };
@@ -1247,11 +1354,17 @@ const SettingRow = ({chiave,label,tipo="text",placeholder="",settingEdit,setSett
     <div className="hovrow" style={{display:"flex",alignItems:"center",gap:10,padding:"9px 16px",borderBottom:"1px solid #1e2a3a"}}>
       <span style={{fontSize:11,color:C2.text,width:200,flexShrink:0}}>{label}</span>
       <input
-        type={tipo==="secret"?"password":"text"}
+        // 22/12/2026: Chrome ha compilato i campi vuoti con email e password. Niente type="password" (ignora «off» e compila anche il campo
+        // vicino): il segreto si maschera con lo stile.
+        type="text"
+        name={`imp_${chiave}`}
+        autoComplete="off"
+        data-1p-ignore=""
+        data-lpignore="true"
         value={val}
         placeholder={placeholder||chiave}
         onChange={e=>setSettingEdit(s=>({...s,[chiave]:e.target.value}))}
-        style={{flex:1,background:"#07090f",border:`1px solid ${dirty?C2.accent:C2.border}`,borderRadius:3,padding:"4px 8px",fontSize:10,color:C2.text,fontFamily:"'JetBrains Mono',monospace"}}
+        style={{flex:1,background:"#07090f",border:`1px solid ${dirty?C2.accent:C2.border}`,borderRadius:3,padding:"4px 8px",fontSize:10,color:C2.text,fontFamily:"'JetBrains Mono',monospace",WebkitTextSecurity:tipo==="secret"?"disc":"none"}}
       />
       {dirty&&<button onClick={save} disabled={saving} style={{padding:"4px 10px",fontSize:10,fontWeight:600,color:saving?C2.muted:C2.green,background:C2.greenDim,border:`1px solid ${C2.green}`,borderRadius:3,cursor:saving?"not-allowed":"pointer"}}>{saving?"…":"Salva"}</button>}
       {!dirty&&val&&<span style={{fontSize:9,fontWeight:600,color:C2.green,background:C2.greenDim,padding:"2px 7px",borderRadius:3}}>✓</span>}
@@ -2811,7 +2924,8 @@ const SezioneUtenti = ({righe, mio, onSalvato, onRiprova, conferma, showToast}) 
   };
   const testo = (campo, etichetta, suggerimento) => (
     <label style={{display:"flex",flexDirection:"column",gap:3,fontSize:10,color:"#94a3b8"}}>{etichetta}
-      <input value={bozzaUtente.dati[campo] || ""} placeholder={suggerimento} onChange={e=>metti(campo, e.target.value)} style={stileCampoUtente}/>
+      {/* Come in SettingRow (22/12/2026): niente compilazione automatica sopra i campi di un utente. */}
+      <input name={`utente_${campo}`} autoComplete="off" data-1p-ignore="" data-lpignore="true" value={bozzaUtente.dati[campo] || ""} placeholder={suggerimento} onChange={e=>metti(campo, e.target.value)} style={stileCampoUtente}/>
     </label>
   );
   const modulo = () => {
@@ -3711,6 +3825,8 @@ function riassuntoIcebreaker(run) {
 }
 
 function App() {
+  // Da `Radice`. Si legge da `arguments` perche' la firma `function App()` e' il punto a cui i collaudi tagliano il sorgente.
+  const {onUtente} = arguments[0] || {};
   const _initHash = window.location.hash.replace('#','');
   // 17/12/2026 (v7.1): le schede di apertura sono Aziende · Persone · Da guardare («revisione») · CRM, poi Regia («regia», ex
   // Pipeline), Classificatore, Impostazioni. All'apertura: Aziende. L'estensione apre «#run-leads» (le persone trovate): va in Persone.
@@ -3749,7 +3865,9 @@ function App() {
   const [splash, setSplash] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   // Supabase
-  const [sbReady, setSbReady]       = useState(true); // credenziali hardcodate — sempre pronte
+  // Vero solo se c'e' un utente entrato (22/12/2026): senza login le policy rispondono 0 righe e la pagina le segnava «lette».
+  // Al login App si rimonta (`Radice`), quindi non serve cambiarlo dopo.
+  const [sbReady]                   = useState(() => !!leggiSessione()?.user?.id);
   const [confirmModal, setConfirmModal] = useState(null); // {msg, resolve}
   // Selezione da elenco di id: le liste di aziende da lavorare nascono quasi
   // sempre da una query, e spuntarle una per una nella tabella e' il punto in
@@ -3767,6 +3885,9 @@ function App() {
   // RIUSCITO». Servono tutti e due, perche' «ho finito di provarci e non ce
   // l'ho fatta» e «ho letto» portano a messaggi diversi.
   const impostazioniLetteRef = useRef(false);
+  // Lo stesso esito come STATO, per la scheda Impostazioni: undefined = sto leggendo, true, false = non lette.
+  const [impostazioniLette, setImpostazioniLette] = useState(undefined);
+  const [giroImpostazioni, setGiroImpostazioni]   = useState(0);   // «Riprova» rifa' la lettura
   const attesaSettingsDettaRef = useRef(false); // l'attesa si annuncia una volta sola
   const [sbSaving, setSbSaving]     = useState({});  // {chiave: true} mentre salvo
   const [dedupResult, setDedupResult] = useState(null); // null | {nuove, duplicate, detail}
@@ -4266,12 +4387,16 @@ function App() {
   const leadsResizingRef = React.useRef(null);
   const [manualRows, setManualRows] = useState([{ragioneSociale:"", sitoWeb:"", linkedin:""}]);
   // ── AUTH ──────────────────────────────────────────────────────────────────
-  const [authSession, setAuthSession] = useState(()=>{try{const s=localStorage.getItem('grizzly_multi_auth');return s?JSON.parse(s):null;}catch(e){return null;}});
+  const [authSession, setAuthSession] = useState(leggiSessione);
   // ── CHI E' ENTRATO ──────────────────────────────────────────────────────
   // I profili si leggono al login e al cambio utente (e con «Riprova»), mai a
   // timer. `chi` lega la lettura al suo utente: un secondo login non eredita il
   // ruolo del primo. righe: undefined = sto leggendo, null = non letto.
   const idUtente = authSession?.user?.id || null;
+  // Login, uscita e cambio utente: `Radice` rimonta App, cosi' niente letto prima (o da un altro) resta in pagina. Il rinnovo del token
+  // non cambia l'id, quindi non rimonta.
+  const montataConRef = React.useRef(idUtente);
+  useEffect(() => { if (idUtente !== montataConRef.current) onUtente?.(idUtente); }, [idUtente]);
   const [utenti, setUtenti] = useState({chi:null, righe:undefined});
   const idUtenteRef = React.useRef(null);
   const caricaProfili = async () => {
@@ -4574,6 +4699,15 @@ function App() {
   // il caso normale (un attimo di rete); se falliscono tutti e tre, l'errore
   // compare nel log ALL'AVVIO — non due ore dopo, su un pulsante, con la
   // spiegazione sbagliata.
+  //
+  // 22/12/2026 (v9.1): anche «0 righe» e' una lettura fallita. Senza login le policy rispondono {} e la pagina la segnava letta: i campi
+  // vuoti li ha compilati Chrome con email e password.
+  // Ref e stato si scrivono solo da qui.
+  const segnaImpostazioni = lette => {
+    if (lette === true) impostazioniLetteRef.current = true;
+    else impostazioniLetteRef.current = false;
+    setImpostazioniLette(lette);
+  };
   useEffect(() => {
     if(!sbReady) return;
     let vivo = true;
@@ -4583,9 +4717,9 @@ function App() {
         let m = null;
         try { m = await loadSettings(); } catch { m = null; }
         if (!vivo) return;
-        if (m) {                                  // null = non ho potuto leggere
+        if (m && Object.keys(m).length) {         // null = non ho potuto leggere; {} = 0 righe, vale lo stesso
           setSbSettings(m);
-          impostazioniLetteRef.current = true;
+          segnaImpostazioni(true);
           if (tentativo > 1) pushLog("ok", `✓ Impostazioni lette al ${tentativo}º tentativo`);
           pronte();
           return;
@@ -4595,13 +4729,13 @@ function App() {
       if (!vivo) return;
       // Tre tentativi falliti: NON si tace. I webhook restano vuoti, e senza
       // questo avviso il motivo salterebbe fuori solo al primo clic.
-      impostazioniLetteRef.current = false;
+      segnaImpostazioni(false);
       pushLog("error", "✕ Non sono riuscito a leggere le impostazioni da Supabase: i pulsanti che parlano con Make non funzioneranno. Ricarica la pagina.");
       showToast("⚠ Impostazioni non lette — ricarica la pagina");
       pronte();
     })();
     return () => { vivo = false; };
-  }, [sbReady]);
+  }, [sbReady, giroImpostazioni]);
 
   // ── Carica settori distinti dal DB ───────────────────────────────────────
   useEffect(() => {
@@ -6053,22 +6187,9 @@ function App() {
   useEffect(() => {
     if (!authSession) return;
     const refresh = async () => {
-      const expiresAt = (authSession.expires_at||0) * 1000;
-      if (Date.now() < expiresAt - 5*60*1000) return; // > 5 min left, skip
-      const {url: sbUrl, key: sbKey} = getSbCreds();
-      if (!sbUrl || !sbKey) return;
-      try {
-        const r = await fetch(`${sbUrl}/auth/v1/token?grant_type=refresh_token`, {
-          method:'POST', headers:{'Content-Type':'application/json', apikey:sbKey},
-          body: JSON.stringify({refresh_token:authSession.refresh_token})
-        });
-        if (r.ok) {
-          const data = await r.json();
-          const s = {access_token:data.access_token, refresh_token:data.refresh_token, expires_at:data.expires_at, user:data.user||authSession.user};
-          localStorage.setItem('grizzly_multi_auth', JSON.stringify(s));
-          setAuthSession(s);
-        } else { localStorage.removeItem('grizzly_multi_auth'); setAuthSession(null); }
-      } catch(e) {}
+      if (!daRinnovare(authSession)) return;   // > 5 min left, skip
+      const s = await rinnovaSessione(authSession);
+      if (s !== authSession) setAuthSession(s);   // rete giu': resta la stessa, niente da cambiare
     };
     refresh();
     const t = setInterval(refresh, 60*1000);
@@ -9618,9 +9739,9 @@ function App() {
     pushLog("warn", `⬡ Webhook «${etichetta}» vuoto: riprovo a leggere le impostazioni…`);
     let m = null;
     try { m = await loadSettings(); } catch { m = null; }
-    if (m) {
+    if (m && Object.keys(m).length) {   // {} = 0 righe: non e' una lettura (22/12/2026)
       setSbSettings(m);
-      impostazioniLetteRef.current = true;
+      segnaImpostazioni(true);
       if (MAKE[quale]) {
         pushLog("ok", `✓ Impostazioni rilette: «${etichetta}» c'è, proseguo`);
         return true;
@@ -9631,7 +9752,7 @@ function App() {
       return false;
     }
     // Non si e' potuto leggere: non e' colpa della configurazione.
-    impostazioniLetteRef.current = false;
+    segnaImpostazioni(false);
     pushLog("error", `✕ Non riesco a leggere le impostazioni da Supabase, quindi non so dov'è il webhook «${etichetta}». Non è un problema di configurazione: riprova fra un momento o ricarica la pagina.`);
     showToast("⚠ Impostazioni non leggibili — riprova fra un momento");
     return false;
@@ -10861,6 +10982,8 @@ function App() {
   // prima non esisteva: si pagavano tre abbonamenti senza sapere quale
   // producesse risultati.
   const emailPersonaPollRef = React.useRef(null);
+  // I due giri di ricerca email vivono in un ref: allo smontaggio (22/12/2026, cambio utente) si fermano, o continuerebbero col login di un altro.
+  useEffect(() => () => { clearInterval(emailPollRef.current); clearInterval(emailPersonaPollRef.current); }, []);
   const avviaPollingEmailPersone = useCallback((base) => {
     if (emailPersonaPollRef.current) clearInterval(emailPersonaPollRef.current);
     // v5.21 — se l'agente smette di rispondere, la sicura sull'auto-invio non
@@ -11313,7 +11436,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.0</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.1</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -11596,14 +11719,14 @@ function App() {
         {tab==="manuale"&&<Manuale richiesta={manualeRichiesta}/>}
 
         {tab==="impostazioni"&&(()=>{
-          const sr = {settingEdit,setSettingEdit,sbSettings,setSbSettings,sbSaving,setSbSaving,showToast};
+          const sr = {settingEdit,setSettingEdit,sbSettings,setSbSettings,sbSaving,setSbSaving,showToast,conferma:customConfirm};
           return (
           <div style={{padding:"16px 20px",animation:"fadeIn .2s ease"}}>
             <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:4,flexWrap:"wrap"}}>
               <div style={{fontSize:18,fontWeight:700,color:C.textHi}}>Impostazioni</div>
               <BottoneAiuto cap="impostazioni" apri={apriManuale}/>
               <Tag color={C.green} bg={C.greenDim}>⬡ Supabase connesso</Tag>
-              {sonoAdmin&&<div style={{marginLeft:"auto",display:"flex",gap:8}}>
+              {sonoAdmin&&impostazioniLette===true&&<div style={{marginLeft:"auto",display:"flex",gap:8}}>
                 <Btn small color={C.accent} bg={C.accentDim} onClick={()=>{
                   const data = { settings: sbSettings };
                   const blob = new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
@@ -11623,13 +11746,12 @@ function App() {
                       const txt = await f.text();
                       const data = JSON.parse(txt);
                       if(data.settings && typeof data.settings==="object"){
-                        const entries = Object.entries(data.settings);
-                        for(const [chiave,valore] of entries){
-                          await sbUpdate("settings",{chiave},{valore, aggiornato_il: new Date().toISOString()});
-                        }
-                        setSbSettings(s=>({...s,...data.settings}));
+                        const esito = await importaImpostazioni(data.settings, (chiave, valore) => sbUpdate("settings",{chiave},{valore, aggiornato_il: new Date().toISOString()}));
+                        setSbSettings(s=>({...s,...esito.scritte}));
+                        const quante = Object.keys(esito.scritte).length;
+                        if(!esito.ok){ showToast(`⚠ ${quante?`Importate solo ${quante} voci`:"Non ho importato niente"} — ${esito.errore}`,"#f59e0b"); return; }
                       }
-                      loadSettings().then(m=>{ if(m) setSbSettings(m); });
+                      loadSettings().then(m=>{ if(m && Object.keys(m).length) setSbSettings(m); });
                       showToast("✓ Impostazioni importate");
                     } catch(err){ showToast("⚠ File non valido"); }
                   };
@@ -11646,7 +11768,15 @@ function App() {
             <SezioneUtenti key={idUtente} righe={righeUtenti} mio={mioProfilo} onSalvato={profiloSalvato} onRiprova={caricaProfili} conferma={customConfirm} showToast={showToast}/>
 
 
-            {sbReady&&sonoAdmin&&<>
+            {/* 22/12/2026: i campi si mostrano solo se le impostazioni sono state LETTE. Vuoti e con «Salva», si scriverebbe sopra valori che non si vedono. */}
+            {sonoAdmin&&impostazioniLette!==true&&(
+              <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:6,padding:"10px 16px",marginBottom:16,fontSize:11,color:"#94a3b8",display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
+                {impostazioniLette===false ? "Non ho potuto leggere le impostazioni: i campi restano nascosti per non salvare sopra valori che non vedo." : "Leggo le impostazioni…"}
+                {impostazioniLette===false && <button onClick={()=>{ segnaImpostazioni(undefined); setGiroImpostazioni(n=>n+1); }} style={{...BTN.base,...BTN.grigio}}>Riprova</button>}
+              </div>
+            )}
+
+            {sonoAdmin&&impostazioniLette===true&&<>
             {/* AGENTE AZURE */}
             <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:6,overflow:"hidden",marginBottom:16}}>
               <SectionHead title="AGENTE AZURE"/>
@@ -15486,7 +15616,25 @@ function App() {
   );
 }
 
-ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+// ── RADICE (v9.1, 22/12/2026) ─────────────────────────────────────────────
+// Le letture partite prima del login davano 0 righe e restavano buone anche dopo. App ha per chiave l'utente entrato: login, uscita e
+// cambio utente la rimontano, stato vuoto e tutte le letture rifatte. Se il token salvato sta per scadere si rinnova PRIMA di montarla.
+const Radice = () => {
+  const [pronta, setPronta] = useState(() => !daRinnovare(leggiSessione()));
+  const [entrato, setEntrato] = useState(() => leggiSessione()?.user?.id || null);
+  useEffect(() => {
+    if (pronta) return;
+    const monta = () => { clearTimeout(limite); setEntrato(leggiSessione()?.user?.id || null); setPronta(true); };
+    const limite = setTimeout(monta, 10000);   // se non risponde, si monta comunque
+    rinnovaSessione(leggiSessione()).then(monta, monta);
+    return () => clearTimeout(limite);
+  }, []);
+  const cambiaUtente = id => { azzeraImpostazioni(); setEntrato(id); };
+  if (!pronta) return <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",color:"#94a3b8",fontSize:13}}>Rinnovo l'accesso…</div>;
+  return <App key={entrato || "nessuno"} onUtente={cambiaUtente}/>;
+};
+
+ReactDOM.createRoot(document.getElementById("root")).render(<Radice/>);
 </script>
 </body>
 </html>
