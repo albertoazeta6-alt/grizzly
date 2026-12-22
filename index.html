@@ -621,7 +621,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "8.11";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "8.12";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -2123,7 +2123,7 @@ const ContoAllaRovescia = React.memo(({fino, fasi, onFine}) => {
 // che ha in memoria e lei dice cosa si puo' contare. TRE ESITI, non due: `null` = non posso contare (dato non letto, o letto solo
 // in parte), `0` = ho contato e non c'e' niente. Un risultato parziale non deve sembrare completo: il 17/12 le righe delle
 // persone in memoria sono quelle della sola run corrente, e «Persone da guardare 0» sarebbe stato una bugia.
-//   coda     {codaScraper, facebookDaDecidere, prontiMaiInviati, codaScraperIds}  conteggi dal server (numero | null se la lettura e' fallita);
+//   coda     {codaScraper, codaFacebook, prontiMaiInviati, codaScraperIds}  conteggi dal server (numero | null se la lettura e' fallita);
 //            codaScraperIds = Set degli id in coda Scraper (Set vuoto = coda vuota, non-Set/null = lettura fallita)
 //   aziende  {rows, completa, contattiCaricati, prontaScraper, prontaFacebook}  completa = la lista e' l'archivio INTERO (vista «Tutte»)
 //   persone  {rows, tutte, caricando, daGuardare}  tutte = la vista contatti e' «tutto il database»
@@ -2161,7 +2161,7 @@ const numeriBarra = ({coda = {}, aziende = {}, persone = {}, referto, altro = {}
   return {
     riserva,
     codaScraper: num(coda.codaScraper),
-    facebook:    num(coda.facebookDaDecidere),
+    codaFacebook: num(coda.codaFacebook),
     daGuardare,
     pronti:      num(coda.prontiMaiInviati),
     referto:     num(referto),
@@ -2831,7 +2831,7 @@ function parseSheetData(raw) {
 }
 
 // ── MANUALE: INIZIO ──────────────────────────────────────────────────────────
-// La scheda «📖 Manuale» (v8.11, 22/12/2026). Le guide restano i due .md di documentazione/: la tabella `manuali` (v46)
+// La scheda «Manuale» (v8.11, 22/12/2026; senza icona nel menu dalla v8.12, chiesto da Alberto). Le guide restano i due .md di documentazione/: la tabella `manuali` (v46)
 // ne tiene una copia, caricata da «Aggiorna i testi». Qui solo regole pure (niente JSX, niente DOM): le esegue
 // test_manuale.js sulle due guide vere. PERCHÉ un interprete nostro e non una libreria: il testo diventa SOLO elementi
 // React, mai HTML a stringhe (la v8.8 ha chiuso una falla proprio lì). Ciò che non si riconosce resta testo: mai perdere un pezzo.
@@ -3588,7 +3588,7 @@ function App() {
   const [plancia, setPlancia] = useState({letta:false, righe:[], vistoIl:0});
   const queueCountsRef = React.useRef(null);    // la coda Scraper la legge gia' fetchQueueCounts: la plancia la riusa, non la rilegge
   const giroPlanciaRef = React.useRef(null);
-  const [queueCounts, setQueueCounts] = useState({siti:null, urlAmbigue:null, contatti:null, bassaConf:null, mediaConf:null, classifDaRevedere:null, classifMaiVerif:null, codaScraper:null, prontiMaiInviati:null, facebookDaDecidere:null, codaScraperIds:null, loaded:false});
+  const [queueCounts, setQueueCounts] = useState({siti:null, urlAmbigue:null, contatti:null, bassaConf:null, mediaConf:null, classifDaRevedere:null, classifMaiVerif:null, codaScraper:null, prontiMaiInviati:null, facebookDaDecidere:null, codaScraperIds:null, codaFacebook:null, loaded:false});
   const [codeSitoEdit, setCodeSitoEdit] = useState({}); // {company_id: url_string}
   const [sitoPreview, setSitoPreview] = useState(null); // company id con preview aperta
   const [codeUrlEdit, setCodeUrlEdit] = useState({});   // {company_id: linkedin_url}
@@ -4532,6 +4532,9 @@ function App() {
   const CONTATTI_PRONTI =
     "stato=not.in.(inviato,scartato,invio_errore)&or=(email.neq.,stato.eq.email_non_trovata)&gia_su_hubspot_il=is.null&companies.hubspot_id=neq.";
   const CONTATTI_PRONTI_SELECT = "id,companies!inner(hubspot_id)";
+  // IN CODA FACEBOOK = aspetta il giro automatico: messa in coda e senza ancora una proposta. Con la proposta e' «da decidere», lavoro di Da guardare.
+  // Una regola, un posto: la usano la casella «Coda Facebook» e la fase Facebook in Regia.
+  const CODA_FACEBOOK = "facebook_coda_il=not.is.null&facebook_proposta=is.null";
   const caricaClassificazioni = async (url, h) => {
     const BATCH = 1000;
     let righe = [], offset = 0;
@@ -4588,7 +4591,7 @@ function App() {
   }, [tab, codeSubTab]);
 
   // ── FACEBOOK DA DECIDERE — 17/12/2026 (v7.4, pezzo 4, decisione 6 di Alberto) ──
-  // La stessa regola del conteggio della barra: `facebook_coda_il` e `facebook_proposta` non nulli. Tre esiti: se la lettura fallisce il
+  // La stessa regola del conteggio `facebookDaDecidere` (badge e «Altro»): `facebook_coda_il` e `facebook_proposta` non nulli. Tre esiti: se la lettura fallisce il
   // cassetto dice «—» e il motivo, NON una lista vuota (zero e' «ho letto e non c'e' niente»). Tetto 500: se ci arriva, lo dice.
   const caricaFacebookDaDecidere = async () => {
     const {url,key} = getSbCreds(); if (!url || !key) return;
@@ -5715,7 +5718,16 @@ function App() {
         return ids;
       } catch { return null; }
     };
-    const [siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere, codaScraperIds] = await Promise.all([
+    // 22/12/2026 (v8.12) — quante aspettano il giro di Facebook. Non usa `cnt`: li' una risposta d'errore senza content-range diventa «0», e una coda
+    // non letta sembrerebbe vuota. Qui senza un totale vero e' null («—»). Con zero righe puo' tornare 416, ma il totale c'e' lo stesso.
+    const leggiCodaFacebook = async () => {
+      try {
+        const r = await fetch(`${url}/rest/v1/companies?${CODA_FACEBOOK}&select=id&limit=1`, {headers:h});
+        const n = parseInt((r.headers.get("content-range") || "").split("/")[1]);
+        return isNaN(n) ? null : n;
+      } catch { return null; }
+    };
+    const [siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere, codaScraperIds, codaFacebook] = await Promise.all([
       cnt("companies?stato=eq.sito_mancante&select=id&limit=1"),
       cnt("companies?stato=eq.url_ambigua&select=id&limit=1"),
       Promise.resolve(0),
@@ -5766,13 +5778,14 @@ function App() {
       // tutti i pronti»: vedi il commento sulla costante. Se cambia la regola,
       // cambia in un punto solo e i due numeri non possono divergere.
       cnt(`contacts?${CONTATTI_PRONTI}&select=${CONTATTI_PRONTI_SELECT}&limit=1`),
-      // FACEBOOK DA DECIDERE — 17/12/2026 (v7.1, barra «Tocca a te»). Stessa regola dell'estensione: la proposta e' scritta dal
+      // FACEBOOK DA DECIDERE — 17/12/2026 (v7.1; dalla v8.12 sta in «Altro», nel badge e nella linguetta di Da guardare, non piu' in una casella sua). Stessa regola dell'estensione: la proposta e' scritta dal
       // giro automatico (`facebook_proposta`) e l'azienda e' ancora in coda (`facebook_coda_il`) = aspetta una decisione.
       // Misurato il 17/12: 3 (tutte «da_confermare»). Un numero solo, come gli altri: nessuna tabella, nessun timer in piu'.
       cnt("companies?facebook_coda_il=not.is.null&facebook_proposta=not.is.null&select=id&limit=1"),
       leggiIdCodaScraper(),
+      leggiCodaFacebook(),
     ]);
-    setQueueCounts({siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere, codaScraperIds, loaded:true});
+    setQueueCounts({siti, urlAmbigue, contatti, bassaConf, mediaConf, classifDaRevedere, classifMaiVerif, codaScraper, prontiMaiInviati, facebookDaDecidere, codaScraperIds, codaFacebook, loaded:true});
   }, []);
 
   // carica contatori quando il run è attivo
@@ -6535,7 +6548,7 @@ function App() {
   //     «inviato senza esito» in qualunque stato: il 18/12 SIDEROS MACHINERY (8227, stato `esclusa`, inviata il 3/12, mai un esito) sarebbe
   //     risultata «piantata» per sempre, ed e' un'azienda uscita dal flusso
   //   · HubSpot = STATI_DA_SINCRONIZZARE (linkedin_upd, settore_aggiornato, linkedin_ko)
-  //   · Scraper = scraper_coda_il non nullo (queueCounts.codaScraper) · Facebook da girare = facebook_coda_il non nullo e facebook_proposta nulla
+  //   · Scraper = scraper_coda_il non nullo (queueCounts.codaScraper) · Facebook da girare = CODA_FACEBOOK, la regola della casella «Coda Facebook»
   //   · ricerca email = contacts stato enrichment_richiesto
   const leggiPlancia = async (alComando) => {
     const {url, key} = getSbCreds(); if (!url || !key) return;
@@ -6567,7 +6580,7 @@ function App() {
       conta(`companies?stato=in.(${STATI_DA_SINCRONIZZARE})&select=id&limit=1`),
       ultimoDi("companies", "hs_allineato_il"),
       ultimoDi("contacts", "creato_il", "&tipo=eq.persona"),
-      conta("companies?facebook_coda_il=not.is.null&facebook_proposta=is.null&select=id&limit=1"),
+      conta(`companies?${CODA_FACEBOOK}&select=id&limit=1`),
       ultimoDi("companies", "facebook_visto_il"),
       conta("contacts?stato=eq.enrichment_richiesto&select=id&limit=1"),
       ultimoDi("contacts", "aggiornato_il", "&stato=in.(email_trovata,email_non_trovata)"),
@@ -6590,7 +6603,7 @@ function App() {
       maggiore(cClassif) ? piuVecchioDi("companies", "aggiornato_il", "stato=in.(nuovo,sito_updated)&settore=is.null&sito_web=neq.", "nome") : Promise.resolve(null),
       maggiore(cHs) ? piuVecchioDi("companies", "aggiornato_il", `stato=in.(${STATI_DA_SINCRONIZZARE})`, "nome") : Promise.resolve(null),
       maggiore(qc && qc.codaScraper) ? piuVecchioDi("companies", "scraper_coda_il", "scraper_coda_il=not.is.null", "nome") : Promise.resolve(null),
-      maggiore(cFb) ? piuVecchioDi("companies", "facebook_coda_il", "facebook_coda_il=not.is.null&facebook_proposta=is.null", "nome") : Promise.resolve(null),
+      maggiore(cFb) ? piuVecchioDi("companies", "facebook_coda_il", CODA_FACEBOOK, "nome") : Promise.resolve(null),
       maggiore(cEmail) ? piuVecchioDi("contacts", "aggiornato_il", "stato=eq.enrichment_richiesto", "nome_completo") : Promise.resolve(null),
     ]);
     const vecchi = {classificazione:vClassif, hubspot:vHs, scraper:vScraper, facebook:vFb, email:vEmail};
@@ -9185,6 +9198,7 @@ function App() {
       await scriviCodaAziende("facebook_coda_il", ids);
       showToast(`✓ ${buoni.length} aziende in coda per Facebook`);
       pushLog("ok", `📘 ${buoni.length} aziende messe in coda per Facebook${scarti ? ` — ${scarti} saltate (non pronte)` : ""}. Nell'estensione, tab 📘 Facebook, premi «Carica coda».`);
+      fetchQueueCounts();
     } catch(e) {
       showToast("✕ Errore scrittura coda Facebook");
       pushLog("error", `✕ Coda Facebook: ${e.message} — la migration v40 è applicata?`);
@@ -9271,7 +9285,7 @@ function App() {
       try { await scriviCodaAziende("facebook_coda_il", esito.facebook); scritte.facebook = esito.facebook.length; }
       catch(e) { errori.push(`Facebook: ${e.message}`); }
     }
-    if (scritte.scraper) fetchQueueCounts();
+    if (scritte.scraper || scritte.facebook) fetchQueueCounts();
     if (errori.length) {
       showToast("✕ Errore scrittura coda");
       pushLog("error", `✕ Cerca persone: ${errori.join(" · ")} — in coda: ${scritte.scraper} allo Scraper, ${scritte.facebook} a Facebook`);
@@ -11064,7 +11078,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.11</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v8.12</span>
           </div>
             {/* 17/12/2026 (v7.1) — SCHEDE RIORDINATE. Prima: Pipeline · Code · Classificatore · CRM · Impostazioni (+ «Nuova Run» qui accanto).
                 Ora: Aziende · Persone · Da guardare per il lavoro di ogni giorno; a destra, piu' spente, la sala macchine
@@ -11090,7 +11104,7 @@ function App() {
               {key:"classificatore",label:"Classificatore"},
               {key:"database",label:"CRM"},
               {key:"impostazioni",label:"⚙ Impostazioni"},
-              {key:"manuale",label:"📖 Manuale"}
+              {key:"manuale",label:"Manuale"}
             ].map((t,i)=>{
               const active = tab===t.key;
               return (
@@ -11117,7 +11131,7 @@ function App() {
                     {key:"classificatore",label:"Classificatore"},
                     {key:"database",label:"CRM"},
                     {key:"impostazioni",label:"⚙ Impostazioni"},
-                    {key:"manuale",label:"📖 Manuale"}
+                    {key:"manuale",label:"Manuale"}
                   ].map((t,i)=>{
                     const active = tab===t.key;
                     return (
@@ -11196,10 +11210,10 @@ function App() {
           (le fasi in piccolo con «piantata» arrivano nel pezzo 5). Destra «Tocca a te»: il numero si vede SEMPRE, zero compreso
           (grigio se 0, colorato se chiede un'azione); `—` e' «non posso contare», che non e' zero. I numeri li calcola
           `numeriBarra` (pura, collaudata da test_barra_tocca.js) su cio' che la pagina ha gia' in memoria: nessuna lettura nuova
-          oltre al solo conteggio «Facebook da decidere» in fetchQueueCounts, nessun timer in piu'. */}
+          oltre ai conteggi «Facebook da decidere» e «Coda Facebook» in fetchQueueCounts, nessun timer in piu'. */}
       {(()=>{
         const b = numeriBarra({
-          coda: {codaScraper: queueCounts.codaScraper, facebookDaDecidere: queueCounts.facebookDaDecidere, prontiMaiInviati: queueCounts.prontiMaiInviati, codaScraperIds: queueCounts.codaScraperIds},
+          coda: {codaScraper: queueCounts.codaScraper, codaFacebook: queueCounts.codaFacebook, prontiMaiInviati: queueCounts.prontiMaiInviati, codaScraperIds: queueCounts.codaScraperIds},
           // la lista aziende e' l'archivio intero solo con la vista «Tutte» e a lettura finita; la regola «contatti nostri»
           // (nostriContattiRef) si carica dopo la lista: finche' e' vuota «pronta per Facebook» sarebbe sovrastimata.
           aziende: {rows: importDati.rows, completa: importTutteRun && lottoFiltro === "tutti" && importDati.open && !importDati.loading,
@@ -11295,9 +11309,9 @@ function App() {
                 {gruppo("Coda attiva", [
                   casella("scraper", {v:b.codaScraper, l:"Coda LinkedIn", col:"#fdba74",
                     tip:"Aziende nella coda dello Scraper, non ancora lavorate. Lo Scraper azzera il timbro man mano: il numero scende da solo. Si lavora nello Scraper (estensione)."}),
-                  casella("facebook", {v:b.facebook, l:"Facebook da decidere", col:C.yellow,
-                    onClick:()=>{ setCodeSubTab("facebook"); setTab("revisione"); },
-                    tip:"Aziende con una proposta scritta dal giro automatico di Facebook e ancora in coda: aspettano una decisione. Clic: Da guardare, cassetto Facebook (da v7.4 si decidono qui; l'estensione raccoglie soltanto)."}),
+                  // 22/12/2026 (v8.12) — Alberto: qui la coda, non le decisioni. «Facebook da decidere» e' lavoro di Da guardare (e resta in «Altro»).
+                  casella("facebook", {v:b.codaFacebook, l:"Coda Facebook", col:"#fdba74",
+                    tip:"Aziende nella coda di Facebook che aspettano il giro automatico. Il numero scende man mano che l'estensione le guarda; quelle da decidere passano in Da guardare. Si lavora nell'estensione, tab Facebook."}),
                 ])}
                 {gruppo("mandare", [
                   casella("guardare", {v:b.daGuardare, l:"Persone da guardare", col:C.yellow,
