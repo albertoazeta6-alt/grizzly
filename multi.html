@@ -124,8 +124,9 @@ function azzeraImpostazioni() {
 // Un valore appena SALVATO vale subito anche qui: prima la memoria restava quella vecchia fino al ricaricamento (`loadSettings` non
 // gira dopo un salvataggio, e comunque non copia i vuoti).
 function applicaImpostazione(chiave, valore) {
-  if (chiave === "make_webhook_hubspot") MAKE.hubspot = valore;
-  if (chiave === "make_webhook_email")   MAKE.cercaEmail = valore;
+  // 23/12/2026: solo le copie degli scenari (chiavi _multi), mai un ripiego sulle vecchie: quegli scenari mandano tutto a nome di Alberto.
+  if (chiave === "make_webhook_hubspot_multi") MAKE.hubspot = valore;
+  if (chiave === "make_webhook_email_multi")   MAKE.cercaEmail = valore;
   if (chiave === "make_secret")          MAKE_SECRET = valore;
   const ph = {phantom_company_finder:"companyFinder", phantom_dipendenti:"dipendenti", phantom_email:"email"}[chiave];
   if (ph) PHANTOM[ph] = valore || PHANTOM_INIZIALE[ph];
@@ -137,11 +138,14 @@ function applicaImpostazione(chiave, valore) {
 const testoImpostazione = v => typeof v === "string" ? v.trim() : v;
 
 // Testo dell'errore, o null se il valore si puo' salvare. `openai_model` vuoto e' un valore vero in archivio: le chiavi non elencate passano.
-function erroreImpostazione(chiave, valore) {
+function erroreImpostazione(chiave, valore, altre = {}) {
   const v = String(valore ?? "").trim();
   if (chiave.startsWith("make_webhook_")) {
     if (!v) return chiave === "make_webhook_email" || chiave === "make_webhook_hubspot" ? "Il webhook non può restare vuoto" : null;
-    return /^https:\/\/hook\.[a-z0-9.-]+\/[A-Za-z0-9]+$/.test(v) ? null : "Non è un webhook di Make (https://hook.…/codice)";
+    if (!/^https:\/\/hook\.[a-z0-9.-]+\/[A-Za-z0-9]+$/.test(v)) return "Non è un webhook di Make (https://hook.…/codice)";
+    // 23/12/2026: incollare nella chiave _multi il webhook dello scenario vero manderebbe gli invii a nome di Alberto. Un indirizzo, uno scenario.
+    const doppione = Object.entries(altre).some(([k, x]) => k !== chiave && k.startsWith("make_webhook_") && String(x ?? "").trim() === v);
+    return doppione ? "È già il webhook di un altro scenario: qui va quello della copia (multi)" : null;
   }
   if (chiave === "azure_agent_url") return /^https:\/\/[^\s@]+$/.test(v) ? null : "L'URL dell'agente deve cominciare con https:// e non avere spazi né @";
   if (chiave === "make_secret") return !v ? "Il secret non può restare vuoto" : /[\s@]/.test(v) ? "Il secret non può contenere spazi né @" : null;
@@ -161,12 +165,14 @@ function avvisoImpostazione(chiave, etichetta, prima, dopo) {
 }
 
 // «Importa»: prima si controllano TUTTE le voci, poi si scrive. Con una sbagliata non si scrive niente.
-async function importaImpostazioni(settings, scrivi) {
+async function importaImpostazioni(settings, scrivi, inArchivio = {}) {
   const voci = Object.entries(settings)
     .filter(([chiave]) => chiave !== "pagina_al_comando" && chiave !== "stop_classificatore")   // non sono impostazioni
     .map(([chiave, valore]) => [chiave, testoImpostazione(valore)]);
+  // 23/12/2026: il doppione si cerca fra i valori che resteranno dopo: il file sopra l'archivio.
+  const dopo = {...inArchivio, ...Object.fromEntries(voci)};
   for (const [chiave, valore] of voci) {
-    const errore = erroreImpostazione(chiave, valore);
+    const errore = erroreImpostazione(chiave, valore, dopo);
     if (errore) return {ok:false, errore:`${chiave}: ${errore}`, scritte:{}};
   }
   // `scrivi` risponde false se il database rifiuta: ci si ferma e si dice cosa e' gia' passato, invece di «importate».
@@ -679,8 +685,9 @@ async function loadSettings() {
   // cambia ogni minuto e nessuno deve vederlo ne' modificarlo da Impostazioni.
   delete m.pagina_al_comando;   // = LUCCHETTO_CHIAVE, scritto per esteso perche' test_impostazioni esegue questa funzione da sola
   // Webhook e secret degli scenari Make
-  if(m.make_webhook_hubspot)   MAKE.hubspot    = m.make_webhook_hubspot;
-  if(m.make_webhook_email)     MAKE.cercaEmail = m.make_webhook_email;
+  // 23/12/2026: solo le chiavi _multi (le copie degli scenari). Se mancano MAKE resta vuoto e la guardia dice «non configurato».
+  if(m.make_webhook_hubspot_multi) MAKE.hubspot    = m.make_webhook_hubspot_multi;
+  if(m.make_webhook_email_multi)   MAKE.cercaEmail = m.make_webhook_email_multi;
   if(m.make_secret)            MAKE_SECRET     = m.make_secret;
   // Override Phantom IDs
   if(m.phantom_company_finder) PHANTOM.companyFinder = m.phantom_company_finder;
@@ -727,7 +734,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.4";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.5";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1343,7 +1350,7 @@ const SettingRow = ({chiave,label,tipo="text",placeholder="",settingEdit,setSett
   const save = async () => {
     // 22/12/2026 (v9.1): si controlla e si salva senza spazi ai bordi; un valore che non puo' essere giusto non si scrive.
     const nuovo = testoImpostazione(settingEdit[chiave]), prima = sbSettings[chiave]||"";
-    const errore = erroreImpostazione(chiave, nuovo);
+    const errore = erroreImpostazione(chiave, nuovo, sbSettings);
     if (errore) { if(showToast) showToast(`⚠ ${errore}: non ho salvato`,"#f59e0b"); return; }
     const domanda = avvisoImpostazione(chiave, label, prima, nuovo);
     if (domanda && !await conferma(domanda)) return;
@@ -11549,7 +11556,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.4</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.5</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -11859,7 +11866,7 @@ function App() {
                       const txt = await f.text();
                       const data = JSON.parse(txt);
                       if(data.settings && typeof data.settings==="object"){
-                        const esito = await importaImpostazioni(data.settings, (chiave, valore) => sbUpdate("settings",{chiave},{valore, aggiornato_il: new Date().toISOString()}));
+                        const esito = await importaImpostazioni(data.settings, (chiave, valore) => sbUpdate("settings",{chiave},{valore, aggiornato_il: new Date().toISOString()}), sbSettings);
                         setSbSettings(s=>({...s,...esito.scritte}));
                         const quante = Object.keys(esito.scritte).length;
                         if(!esito.ok){ showToast(`⚠ ${quante?`Importate solo ${quante} voci`:"Non ho importato niente"} — ${esito.errore}`,"#f59e0b"); return; }
@@ -11921,8 +11928,9 @@ function App() {
 {/* WEBHOOK MAKE */}
             <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:6,overflow:"hidden",marginBottom:16}}>
               <SectionHead title="WEBHOOK MAKE"/>
-              <SettingRow chiave="make_webhook_email"   label="Carica Contatti Trovati" {...sr}/>
-              <SettingRow chiave="make_webhook_hubspot" label="Aggiorna HubSpot"        {...sr}/>
+              {/* 23/12/2026: le chiavi vecchie non si mostrano, cambiarle da qui toccherebbe la pagina di tutti i giorni. */}
+              <SettingRow chiave="make_webhook_email_multi"   label="Carica Contatti Trovati (multi)" {...sr}/>
+              <SettingRow chiave="make_webhook_hubspot_multi" label="Aggiorna HubSpot (multi)"        {...sr}/>
               <SettingRow chiave="make_secret"          label="Secret scenari" tipo="secret" {...sr}/>
             </div>
 
