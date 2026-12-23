@@ -167,7 +167,7 @@ function avvisoImpostazione(chiave, etichetta, prima, dopo) {
 // «Importa»: prima si controllano TUTTE le voci, poi si scrive. Con una sbagliata non si scrive niente.
 async function importaImpostazioni(settings, scrivi, inArchivio = {}) {
   const voci = Object.entries(settings)
-    .filter(([chiave]) => chiave !== "pagina_al_comando" && chiave !== "stop_classificatore")   // non sono impostazioni
+    .filter(([chiave]) => chiave !== "pagina_al_comando" && chiave !== "stop_classificatore" && chiave !== "orario_scraper")   // non sono impostazioni; l'orario lo scrive solo l'estensione (23/12/2026)
     .map(([chiave, valore]) => [chiave, testoImpostazione(valore)]);
   // 23/12/2026: il doppione si cerca fra i valori che resteranno dopo: il file sopra l'archivio.
   const dopo = {...inArchivio, ...Object.fromEntries(voci)};
@@ -182,7 +182,8 @@ async function importaImpostazioni(settings, scrivi, inArchivio = {}) {
       return {ok:false, errore:`${chiave}: scrittura non riuscita`, scritte};
     applicaImpostazione(chiave, valore); scritte[chiave] = valore;
   }
-  return {ok:true, errore:null, scritte};
+  // 23/12/2026: chi importa deve sapere che l'orario del file non e' stato scritto.
+  return {ok:true, errore:null, scritte, orarioSaltato: "orario_scraper" in settings};
 }
 // ── VALIDA IMPOSTAZIONI: FINE
 
@@ -734,7 +735,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.7";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.8";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -2648,7 +2649,7 @@ const badgeDaGuardare = parti => parti.some(p => p === null || p === undefined) 
 //     classificatore lo fa partire la pagina (`alComandoPer("Auto-avvio classificatore")`); senza pagina al comando non parte e non e' «piantato».
 //   · Scraper, Facebook, ricerca email, HubSpot: mai rosso. Lo Scraper puo' tacere a lungo su aziende senza persone, Facebook non timbra le «non
 //     trovate», la ricerca email non ha un timbro suo, HubSpot lo scrive Make a lotti. TRE ESITI: «non so dire» non diventa «e' rotto».
-// Scraper e Facebook lavorano solo nei feriali 8–20 (orari di una persona, regola fissa): fuori orario sono «fuori_orario», mai silenzio.
+// Scraper e Facebook lavorano solo nei feriali, nell'orario scelto in ⚙ Config dell'estensione (predefinito 8–20): fuori orario sono «fuori_orario», mai silenzio.
 // Una lettura fallita e' `null` (mostrata «—»), mai «ferma». La fine stimata e' coda × mediana storica, scritta «circa»: una stima non e' una misura.
 // Funzione PURA, estratta da `test_plancia.js`. `ritmo` (facoltativo) sostituisce la riga di FASI_PLANCIA: serve ai collaudi.
 //   fase               chiave di FASI_PLANCIA
@@ -2677,7 +2678,19 @@ const FASI_PLANCIA = [
   {chiave:"email", nome:"Ricerca email", mediana:null, lento:10*60, provvisoria:true, piantata:null, stimaPer:"azienda", orario:false,
    misura:"nessun timbro proprio (solo aggiornato_il, approssimato) e nessun ritmo misurato: soglia provvisoria 10 min"},
 ];
-const inOrarioDiLavoro = (ms) => { const d = new Date(ms); const g = d.getDay(); return g >= 1 && g <= 5 && d.getHours() >= 8 && d.getHours() < 20; };
+// 23/12/2026: l'orario lo scrive l'estensione in `settings` (chiave `orario_scraper`, «08:00-20:00»); prima qui era 8–20 fisso e la plancia diceva
+// «fuori orario» di uno scraper che stava lavorando. Stessa normalizzazione di `orario.js` dell'estensione: `test_plancia.js` confronta le due copie.
+// Manca o non si legge = 08:00–20:00.
+const orarioScraper = (testo) => {
+  const minuti = s => { const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(String(s ?? "").trim()); return !m || Number(m[1]) > 23 || Number(m[2]) > 59 ? null : Number(m[1]) * 60 + Number(m[2]); };
+  const [a, b] = String(testo ?? "").split("-");
+  let inizio = minuti(a) ?? 8 * 60, fine = minuti(b) ?? 20 * 60;
+  if (inizio > fine) [inizio, fine] = [fine, inizio];
+  if (inizio === fine) { inizio = 8 * 60; fine = 20 * 60; }
+  const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  return {inizio, fine, testo: `feriali ${hhmm(inizio)}–${hhmm(fine)}`};
+};
+const inOrarioDiLavoro = (ms, orarioSalvato) => { const d = new Date(ms); const g = d.getDay(), m = d.getHours() * 60 + d.getMinutes(); const o = orarioScraper(orarioSalvato); return g >= 1 && g <= 5 && m >= o.inizio && m < o.fine; };
 const minutiTesto = (min) => min < 1 ? "meno di 1 min" : min < 90 ? `circa ${Math.round(min)} min` : `circa ${Math.round(min / 60)} h`;
 // 18/12/2026 (v7.8) — LE DUE SOGLIE DI PHANTOM. Alberto: «Pagina LinkedIn 2 · lavora» in verde, ma FASSI EMILIA 7874 e Gss Fire 7879 (classificata, inviate
 // 09:38:20 UTC, nessun esito) erano gia' state dichiarate abbandonate dalla pagina dopo 5 min: un invio senza esito oltre l'abbandono NON e' lavoro in corso.
@@ -2690,7 +2703,7 @@ const minutiTesto = (min) => min < 1 ? "meno di 1 min" : min < 90 ? `circa ${Mat
 // (> 160 aziende: n × 30 s supera 80 min) e' il contrario, e il rosso aspetta la fine dell'attesa della pagina: dire «piantata» mentre la pagina sta ancora
 // legittimamente aspettando sarebbe un falso allarme. Percio' il rosso e' oltre il PIU' ALTO dei due.
 const abbandonoPhantomMs = n => Math.max(5 * 60 * 1000, (n || 0) * 30 * 1000);
-const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, inviateSenzaEsito, adesso, alComando, ritmo, piuVecchioInCoda, inPausa, occupataDaAltro, fallitoIl}) => {
+const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, inviateSenzaEsito, adesso, alComando, ritmo, piuVecchioInCoda, inPausa, occupataDaAltro, fallitoIl, orarioSalvato}) => {
   const def = FASI_PLANCIA.find(f => f.chiave === fase);
   const esito = (stato, perche, extra) => ({stato, perche, silenzioMin:null, fineStimataMin:null, fineTesto:null, azienda:null, ...extra});
   if (!def) return esito(null, "fase sconosciuta");
@@ -2741,8 +2754,8 @@ const statoFase = ({fase, coda, ultimaAttivita, piuVecchioInCorso, inviateSenzaE
   // lavora = un timbro nuovo dentro il ritmo normale della fase
   if (ultima !== null && ora - ultima <= lento)
     return esito("lavora", `ultimo timbro ${Math.round(min(ora - ultima))} min fa, dentro il ritmo normale (${Math.round(min(lento))} min)${provv}`, dati);
-  if (r.orario && !inOrarioDiLavoro(ora))
-    return esito("fuori_orario", "fuori dai feriali 8–20: la fase lavora solo negli orari di una persona, non e' un guasto", dati);
+  if (r.orario && !inOrarioDiLavoro(ora, orarioSalvato))
+    return esito("fuori_orario", `fuori orario (${orarioScraper(orarioSalvato).testo}): la fase lavora solo negli orari di una persona, non e' un guasto`, dati);
   if (r.dallaPagina) {
     if (inPausa) return esito("in_coda", "in pausa: niente parte da solo finche' non premi Riprendi", dati);
     if (occupataDaAltro) return esito("in_coda", "aspetta: un'altra fase occupa la pipeline, il classificatore parte dopo", dati);
@@ -2827,13 +2840,13 @@ const ChipsPlancia = ({plancia}) => {
     </div>
   );
 };
-const TabellaPlancia = ({plancia}) => {
+const TabellaPlancia = ({plancia, orarioSalvato}) => {
   const th = {textAlign:"left",fontSize:9,fontWeight:700,letterSpacing:".06em",textTransform:"uppercase",color:C.muted,padding:"4px 8px",borderBottom:`1px solid ${C.border}`};
   const td = {fontSize:11,padding:"5px 8px",borderBottom:`1px solid ${C.border}`,verticalAlign:"top",color:C.text};
   return (
     <div style={{flexShrink:0,marginBottom:12,border:`1px solid ${C.border}`,borderRadius:6,background:C.surface,overflowX:"auto"}}>
       <div style={{fontSize:11,fontWeight:700,color:C.textHi,padding:"6px 8px 2px"}}>Plancia <span style={{fontWeight:400,color:C.muted}}>— tutto l'archivio, riletta ogni minuto{plancia.letta ? `, ultima lettura ${new Date(plancia.vistoIl).toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"})}` : ""}</span></div>
-      <div style={{fontSize:10,color:C.muted,padding:"0 8px 4px"}} title="ferma = coda 0, niente da fare · in coda = c'e' da fare ma non c'e' prova che qualcuno lavori · lavora = timbro nuovo dentro il ritmo · silenzio = coda e nessun timbro oltre il ritmo, senza prova che sia rotto · PIANTATA = solo con una prova · fuori orario = Scraper e Facebook lavorano solo nei feriali 8–20">
+      <div style={{fontSize:10,color:C.muted,padding:"0 8px 4px"}} title={`ferma = coda 0, niente da fare · in coda = c'e' da fare ma non c'e' prova che qualcuno lavori · lavora = timbro nuovo dentro il ritmo · silenzio = coda e nessun timbro oltre il ritmo, senza prova che sia rotto · PIANTATA = solo con una prova · fuori orario = Scraper e Facebook lavorano solo nei ${orarioScraper(orarioSalvato).testo}`}>
         <span style={{color:STILE_PLANCIA.lavora.col}}>● lavora</span> · <span style={{color:STILE_PLANCIA.in_coda.col}}>… in coda</span> · <span style={{color:STILE_PLANCIA.ferma.col}}>○ ferma (coda 0)</span> · <span style={{color:STILE_PLANCIA.silenzio.col}}>⏱ silenzio</span> · <span style={{color:STILE_PLANCIA.fuori_orario.col}}>☾ fuori orario</span> · <span style={{color:STILE_PLANCIA.piantata.col}}>✕ PIANTATA (solo con una prova)</span></div>
       <table style={{width:"100%",borderCollapse:"collapse"}}>
         <thead><tr><th style={th}>Fase</th><th style={th}>In coda</th><th style={th}>Stato</th><th style={th}>Perché</th><th style={th}>Ultima attività</th><th style={th}>Fine stimata</th></tr></thead>
@@ -7269,7 +7282,7 @@ function App() {
       const inCoda = vecchi[def.chiave];
       const v = statoFase({fase:def.chiave, coda, ultimaAttivita: l.ultima || null, adesso, alComando,
         piuVecchioInCorso: def.chiave === "phantom" ? piuVecchio : null, inviateSenzaEsito: def.chiave === "phantom" ? nInviate : null, piuVecchioInCoda: inCoda || null,
-        inPausa: pausaTuttoRef.current || classifPausaRef.current, occupataDaAltro,
+        inPausa: pausaTuttoRef.current || classifPausaRef.current, occupataDaAltro, orarioSalvato: sbSettings.orario_scraper,
         fallitoIl: (r => r && r.stato === "errore" ? r.aggiornato_il : null)(rigaCompany(pipelineServerRef.current.righe))});
       return {chiave:def.chiave, nome:def.nome, coda, ultima: l.ultima || null, misura:def.misura, ...v};
     });
@@ -11938,7 +11951,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.7</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.8</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -12247,14 +12260,16 @@ function App() {
                     try {
                       const txt = await f.text();
                       const data = JSON.parse(txt);
+                      let nota = "";
                       if(data.settings && typeof data.settings==="object"){
                         const esito = await importaImpostazioni(data.settings, (chiave, valore) => sbUpdate("settings",{chiave},{valore, aggiornato_il: new Date().toISOString()}), sbSettings);
                         setSbSettings(s=>({...s,...esito.scritte}));
                         const quante = Object.keys(esito.scritte).length;
                         if(!esito.ok){ showToast(`⚠ ${quante?`Importate solo ${quante} voci`:"Non ho importato niente"} — ${esito.errore}`,"#f59e0b"); return; }
+                        if(esito.orarioSaltato) nota = " — l'orario degli scraper non si importa: si cambia in ⚙ Config dell'estensione";
                       }
                       loadSettings().then(m=>{ if(m && Object.keys(m).length) setSbSettings(m); });
-                      showToast("✓ Impostazioni importate");
+                      showToast("✓ Impostazioni importate" + nota);
                     } catch(err){ showToast("⚠ File non valido"); }
                   };
                   input.click();
@@ -13554,7 +13569,7 @@ function App() {
             <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:8,flexShrink:0}}>
               <span style={{fontSize:14,fontWeight:700,color:C.textHi}}>Regia</span><BottoneAiuto cap="regia" apri={apriManuale}/>
             </div>
-            <TabellaPlancia plancia={plancia}/>
+            <TabellaPlancia plancia={plancia} orarioSalvato={sbSettings.orario_scraper}/>
             {/* I LOTTI (v7.6, 18/12/2026) — gli ultimi 10: nome, data, totale/nuove/duplicate, stato, e quante aziende in ognuno dei cinque gruppi. UNA lettura per lotto
                 (`companies?select=stato&lotto_id=eq.X`, raggruppata con la regola vera `gruppoAzienda`), solo all'ingresso in Regia e con ⟳, MAI su timer. «Nuova Run» e
                 il caricamento sono usciti da Regia: si carica da Aziende. Un clic su un lotto apre Aziende filtrata su quel lotto. */}
