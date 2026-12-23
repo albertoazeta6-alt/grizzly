@@ -734,7 +734,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.5";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.6";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -895,9 +895,13 @@ function normSito(s){
 //
 // Le interrogazioni vanno a blocchi perche' l'URL ha un limite di lunghezza:
 // con qualche centinaio di siti un solo or=(...) viene rifiutato dal server.
-async function checkDedup(sitiArr, pivaArr) {
+// 23/12/2026: rende anche le righe trovate (`righe`, per dire DI CHI sono) e, se gli si passano dei nomi (inserimento a mano), cerca pure quelli.
+// Il confronto che decide cosa e' doppio (sitiFnd, piveFnd) non cambia.
+async function checkDedup(sitiArr, pivaArr, nomiArr = []) {
   const {url,key} = getSbCreds();
-  const out = {sitiFnd: new Set(), piveFnd: new Set(), errore: null, righeEsaminate: 0, pagine: 0};
+  const out = {sitiFnd: new Set(), piveFnd: new Set(), errore: null, righeEsaminate: 0, pagine: 0, righe: []};
+  const trovate = new Map();
+  const tieni = r => trovate.set(r.id, {...(trovate.get(r.id) || {}), ...r});
   if(!url||!key){ out.errore = "credenziali Supabase mancanti"; return out; }
 
   const siti = [...new Set(sitiArr.filter(Boolean).map(normSito).filter(Boolean))];
@@ -956,15 +960,23 @@ async function checkDedup(sitiArr, pivaArr) {
       const parte = siti.slice(i, i+BLOCCO);
       const orFilter = parte.map(s=>`sito_web.ilike.*${encodeURIComponent(s)}*`).join(',');
       const righe = await interrogaTutte(
-        `${url}/rest/v1/companies?select=id,sito_web&or=(${orFilter})`, "siti");
+        `${url}/rest/v1/companies?select=id,sito_web,nome,stato,assegnata_a,partita_iva&or=(${orFilter})`, "siti");
+      righe.forEach(tieni);
       righe.forEach(row => { const n = normSito(row.sito_web); if(n) out.sitiFnd.add(n); });
     }
     for(let i=0; i<pive.length; i+=BLOCCO){
       const parte = pive.slice(i, i+BLOCCO).map(p=>`"${encodeURIComponent(p)}"`);
       const righe = await interrogaTutte(
-        `${url}/rest/v1/companies?select=id,partita_iva&partita_iva=in.(${parte.join(",")})`, "partite IVA");
-      righe.forEach(row => out.piveFnd.add(String(row.partita_iva).trim()));
+        `${url}/rest/v1/companies?select=id,partita_iva,nome,stato,assegnata_a,sito_web&partita_iva=in.(${parte.join(",")})`, "partite IVA");
+      righe.forEach(row => { out.piveFnd.add(String(row.partita_iva).trim()); tieni(row); });
     }
+    const nomi = [...new Set(nomiArr.map(n => String(n || "").trim()).filter(Boolean))];
+    for(let i=0; i<nomi.length; i+=BLOCCO){
+      // Fra virgolette: nei nomi ci sono virgole e parentesi. Gli spazi diventano jolly; l'uguaglianza vera la decide `smistaManuali`.
+      const orNomi = nomi.slice(i, i+BLOCCO).map(n => `nome.ilike.${encodeURIComponent(`"*${n.replace(/[\\"]/g, "\\$&").split(/\s+/).join("*")}*"`)}`).join(',');
+      (await interrogaTutte(`${url}/rest/v1/companies?select=id,nome,stato,assegnata_a,sito_web,partita_iva&or=(${orNomi})`, "nomi")).forEach(tieni);
+    }
+    out.righe = [...trovate.values()];
   } catch(e) {
     out.errore = e.message || String(e);
   }
@@ -1315,6 +1327,156 @@ const salvaProfilo = async ({profilo, nuovo = false}, sb = utentiSb()) => {
 };
 // ── UTENTI: FINE ──────────────────────────────────────────────────────────
 
+// ── AZIENDE DI CHI: INIZIO ────────────────────────────────────────────────
+// 23/12/2026 (fase 4). Di chi e' un'azienda (`companies.assegnata_a`, copia di HubSpot). Regole senza schermo: le esegue test_di_chi.js.
+// TRE ESITI: profili null/undefined = non letti, mai confuso con «di nessuno».
+const nomeDiChi = (id, profili) => {
+  if (id === undefined) return "non letto";
+  if (id === null) return "di nessuno";
+  if (!Array.isArray(profili)) return "non letto";
+  return profili.find(p => p.id === id)?.nome || "utente sconosciuto";
+};
+// Senza una scelta: l'admin parte da «Tutte», chiunque altro da «Mie».
+const ambitoDiChi = (scelta, ruolo) => scelta || (ruolo === "admin" ? "tutte" : "mie");
+const filtroDiChi = (righe, ambito, idUtente, proprietarioDi = r => r.assegnata_a) =>
+  ambito === "tutte" ? (righe || []) : (righe || []).filter(r => !!idUtente && proprietarioDi(r) === idUtente);
+
+const nomeUguale = n => String(n || "").toLowerCase().replace(/\s+/g, " ").trim();
+// Le righe del file GIA' presenti, ognuna in un gruppo solo: esclusa > tua > di un collega > di nessuno. COSA e' doppio lo decide il chiamante
+// (`chiavi` = solo le righe gia' trovate doppie); qui si dice solo di chi sono.
+const gruppiDoppioni = (chiavi, archivio, idUtente, norm) => {
+  const g = {tue:[], colleghi:[], nessuno:[], escluse:[]};
+  const perSito = new Map(), perPiva = new Map();
+  const metti = (m, k, a) => { if (!k) return; if (!m.has(k)) m.set(k, []); m.get(k).push(a); };
+  for (const a of archivio || []) { metti(perSito, norm(a.sito_web), a); metti(perPiva, String(a.partita_iva || "").trim(), a); }
+  for (const k of chiavi) {
+    const t = [...(perSito.get(k.sito) || []), ...(perPiva.get(k.piva) || [])];
+    if (!t.length) continue;
+    const esclusa = t.find(a => a.stato === "esclusa"), mia = t.find(a => a.assegnata_a && a.assegnata_a === idUtente), altrui = t.find(a => a.assegnata_a);
+    if (esclusa) g.escluse.push(esclusa);
+    else if (mia) g.tue.push(mia);
+    else if (altrui) g.colleghi.push(altrui);
+    else g.nessuno.push(t[0]);
+  }
+  return g;
+};
+const testoGruppiDoppioni = (g) => !g ? "" :
+  `Le gia' presenti: ${g.tue.length} gia' tue · ${g.colleghi.length} di un collega · ${g.nessuno.length} di nessuno · ${g.escluse.length} escluse.`;
+// CSV per Excel italiano (`;`). Un nome che inizia con = + - @ verrebbe eseguito come formula: si disinnesca.
+const csvColleghi = (righe, profili) => {
+  const cella = v => { let t = String(v ?? ""); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
+  return [["Azienda", "Di chi", "Stato"], ...(righe || []).map(a => [a.nome, nomeDiChi(a.assegnata_a, profili), a.stato])]
+    .map(r => r.map(cella).join(";")).join("\r\n");
+};
+// Inserimento a mano: sito uguale = doppione, non si carica; SOLO il nome uguale = decide la persona (omonimi veri: EUROLIFT S.R.L. e' 3 volte).
+const smistaManuali = (records, archivio, norm) => {
+  const out = {nuove:[], omonime:[], stessoSito:[]};
+  for (const r of records) {
+    const sito = norm(r.sito_web);
+    if (sito && (archivio || []).some(a => norm(a.sito_web) === sito)) { out.stessoSito.push(r); continue; }
+    const trovate = (archivio || []).filter(a => nomeUguale(a.nome) === nomeUguale(r.nome));
+    if (trovate.length) out.omonime.push({record:r, trovate}); else out.nuove.push(r);
+  }
+  return out;
+};
+// AUTO-INVIO: manda posta, quindi NEL DUBBIO NON PARTE. `lette` = [{id, companies:{assegnata_a}}] rilette dal server (null = non lette).
+const chiPuoPartireDaSolo = (ids, lette, profili) => {
+  const partono = [], fermi = [];
+  const perId = new Map((Array.isArray(lette) ? lette : []).map(r => [String(r.id), r]));
+  for (const id of ids || []) {
+    const az = perId.get(String(id))?.companies, chi = az?.assegnata_a;
+    const p = Array.isArray(profili) ? profili.find(x => x.id === chi) : null;
+    const motivo = chi === undefined ? "proprietario non letto"
+      : chi === null ? "azienda di nessuno"
+      : !Array.isArray(profili) ? "profili non letti"
+      : !p ? "proprietario senza profilo"
+      : p.attivo !== true ? `${p.nome} non è attivo`
+      : p.invio_autonomo !== true ? `${p.nome} non può inviare da solo`
+      : null;
+    if (motivo) fermi.push({id, motivo}); else partono.push(id);
+  }
+  return {partono, fermi};
+};
+const frasiFermi = (fermi) => {
+  const m = new Map();
+  for (const f of fermi) m.set(f.motivo, (m.get(f.motivo) || 0) + 1);
+  return [...m].map(([motivo, n]) => `${n}: ${motivo}`).join(" · ");
+};
+// La risposta di POST /hubspot/proprietari/allinea. `avviso` = la copia resta quella di prima (si dice una volta sola); `note` = da sapere.
+const leggiRispostaAllinea = (status, corpo) => {
+  const resta = m => ({avviso:`Proprietari non aggiornati da HubSpot (${m}): tengo la copia che ho.`, note:null, cambiate:0});
+  if (status === 404) return resta("l'agente non e' ancora aggiornato");
+  if (status !== 200 || !corpo) return resta(corpo?.motivo || (status ? `l'agente ha risposto ${status}` : "agente non raggiungibile"));
+  if (corpo.esito === "gia_in_corso") return {avviso:null, note:null, cambiate:0};
+  if (corpo.esito === "fermato") return resta(corpo.motivo || "l'agente si e' fermato");
+  if (corpo.esito !== "ok" && corpo.esito !== "parziale") return resta("risposta non riconosciuta");
+  const elenco = l => l.slice(0, 6).map(x => x.nome || x.id).join(", ") + (l.length > 6 ? "…" : "");
+  const sp = corpo.senza_proprietario || [], sf = corpo.proprietario_senza_profilo || [];
+  const note = [sp.length ? `${sp.length} senza proprietario su HubSpot (${elenco(sp)})` : null,
+    sf.length ? `${sf.length} di un proprietario HubSpot senza utente (${elenco(sf)})` : null].filter(Boolean).join(" · ") || null;
+  return {avviso: corpo.esito === "parziale" ? `Proprietari aggiornati solo in parte: ${corpo.non_lette ?? "?"} aziende non lette${corpo.motivo ? ` (${corpo.motivo})` : ""}.` : null,
+    note, cambiate: corpo.cambiate || 0};
+};
+// Il diario (v48). «assente» = la tabella non c'e' ancora; «errore» = non letto; mai scambiati con «vuoto».
+const leggiDiario = async (sb) => {
+  try {
+    const r = await sb.chiama(`${sb.url}/rest/v1/diario?select=*&order=quando.desc,id.desc&limit=200`,
+      {headers:{apikey:sb.apikey, Authorization:`Bearer ${sb.bearer}`}});
+    const corpo = await r.json().catch(() => null);
+    if (!r.ok) return {stato: r.status === 404 || corpo?.code === "PGRST205" || corpo?.code === "42P01" ? "assente" : "errore", righe:null};
+    return Array.isArray(corpo) ? {stato:"ok", righe:corpo} : {stato:"errore", righe:null};
+  } catch(e) { return {stato:"errore", righe:null}; }
+};
+const AZIONI_DIARIO = {azienda_stato:"stato azienda", azienda_proprietario:"proprietario azienda", azienda_cancellata:"azienda cancellata",
+  contatto_stato:"stato persona", contatto_invio:"invio lanciato", contatto_cancellato:"persona cancellata", lotto_caricato:"lotto caricato"};
+const fraseDiario = (riga, profili) => {
+  const prop = riga.azione === "azienda_proprietario";
+  const val = v => v === null || v === undefined || v === "" ? (prop ? "di nessuno" : null) : prop ? nomeDiChi(v, profili) : v;
+  const da = val(riga.da), a = val(riga.a);
+  return {chi: riga.chi ? nomeDiChi(riga.chi, profili) : prop ? "HubSpot" : "—", azione: AZIONI_DIARIO[riga.azione] || riga.azione,
+    nome: riga.nome || "—", cambio: da !== null && a !== null ? `${da} → ${a}` : (a ?? da ?? "")};
+};
+// ── AZIENDE DI CHI: FINE ──────────────────────────────────────────────────
+
+// «Mie / Tutte»: filtro, quindi grigio da spento e colorato da acceso; il numero si vede sempre («—» = non ancora letto).
+const DiChi = ({ambito, onScegli, righe, idUtente, proprietarioDi}) => (
+  <div style={{display:"flex",gap:4,alignItems:"center"}}>
+    {[["mie","Mie"],["tutte","Tutte"]].map(([k, testo]) => (
+      <button key={k} onClick={()=>onScegli(k)} style={{padding:"5px 10px",fontSize:11,fontWeight:700,borderRadius:5,cursor:"pointer",
+        border:`1px solid ${ambito===k?"#60a5fa":"rgba(148,163,184,0.25)"}`,background:ambito===k?"rgba(96,165,250,0.15)":"transparent",color:ambito===k?"#60a5fa":"#64748b"}}>
+        {testo} ({righe ? filtroDiChi(righe, k, idUtente, proprietarioDi).length : "—"})
+      </button>
+    ))}
+  </div>
+);
+
+// Il diario: solo admin, a richiesta, mai su timer.
+const SezioneDiario = ({profili}) => {
+  const [d, setD] = React.useState(null);        // null = non ancora chiesto
+  const [leggo, setLeggo] = React.useState(false);
+  const leggi = async () => { setLeggo(true); setD(await leggiDiario(utentiSb())); setLeggo(false); };
+  return (
+    <div style={{background:"#0d1117",border:"1px solid #1e2a3a",borderRadius:6,overflow:"hidden",marginBottom:16}}>
+      <SectionHead title="DIARIO — ULTIME 200 RIGHE"/>
+      <div style={{padding:"8px 14px",fontSize:10,color:"#64748b"}}>
+        <button onClick={leggi} disabled={leggo} style={{...BTN.base,...BTN.grigio,marginRight:8}}>{leggo?"Leggo…":d?"Rileggi":"Leggi il diario"}</button>
+        «Chi» è la pagina da cui è successo: gli automatismi portano il nome di chi la tiene aperta.
+      </div>
+      {d && <div style={{maxHeight:320,overflowY:"auto",padding:"0 14px 10px",fontSize:10,color:"#cbd5e1"}}>
+        {d.stato === "assente" ? "Il diario non è disponibile (la tabella non c'è ancora)."
+          : d.stato === "errore" ? "Non ho potuto leggere il diario."
+          : !d.righe.length ? "Nessuna riga nel diario."
+          : <table style={{width:"100%",borderCollapse:"collapse"}}><tbody>
+              {d.righe.map(r => { const f = fraseDiario(r, profili); return (
+                <tr key={r.id} style={{borderBottom:"1px solid #1e2a3a"}}>
+                  {[new Date(r.quando).toLocaleString("it-IT"), f.chi, f.azione, f.nome, f.cambio].map((t, i) => <td key={i} style={{padding:"3px 6px"}}>{t}</td>)}
+                </tr>); })}
+            </tbody></table>}
+      </div>}
+    </div>
+  );
+};
+
 // ── IMPOSTAZIONI: componenti riutilizzabili (definiti qui per non perdersi il focus) ──
 const SectionHead = ({title}) => (
   <div style={{padding:"10px 16px",borderBottom:"1px solid #1e2a3a",fontSize:9,fontWeight:700,letterSpacing:"0.1em",color:"#4b5e78",textTransform:"uppercase"}}>{title}</div>
@@ -1659,13 +1821,14 @@ const riepilogoLotto = (righeStato) => {
 };
 const daCaricare = ({nuove}) => typeof nuove === "number" && nuove > 0;
 // La conferma, DOPO il parsing e il controllo doppioni e PRIMA di scrivere. `gia` null = inserimento manuale: i doppioni non si controllano (come prima).
-const testoConfermaCarica = ({nome, nuove, gia, scartate}) => {
+const testoConfermaCarica = ({nome, nuove, gia, scartate, gruppi = ""}) => {
   if (!daCaricare({nuove}))
-    return `Lotto «${nome}»: niente da caricare — nessuna azienda nuova${gia ? ` (${gia} gia' in archivio, restano nel loro lotto)` : ""}${scartate ? `, ${scartate} scartate senza nome` : ""}. Non scrivo niente.`;
+    return `Lotto «${nome}»: niente da caricare — nessuna azienda nuova${gia ? ` (${gia} gia' in archivio, restano nel loro lotto)` : ""}${scartate ? `, ${scartate} scartate senza nome` : ""}. Non scrivo niente.${gruppi ? `\n\n${gruppi}` : ""}`;
   return `Caricare il lotto «${nome}»?\n\n`
     + `· ${nuove} aziende nuove\n`
     + (gia === null || gia === undefined ? "· doppioni NON controllati (inserimento manuale)\n" : `· ${gia} gia' in archivio (restano nel loro lotto)\n`)
     + `· ${scartate || 0} scartate senza nome\n\n`
+    + (gruppi ? `${gruppi}\n\n` : "")
     + `Poi partono da sole la classificazione e la ricerca della pagina LinkedIn con Phantom, che consuma crediti.`;
 };
 // «Nessuna fase attiva» (Alberto, 18/12: «possono esserci aziende ferme nelle varie code ma l'importante e' che le singole fasi non siano attive»). `fasiAttive` = le fasi in corso (nomi) o appena concluse ({fase, assestamentoSec}),
@@ -4390,6 +4553,7 @@ function App() {
   const ePerFacebook = r => prontaPerFacebook(r, nostriContattiRef.current.get(r.id) || 0, hsVivoDi(r));
   const candidataFacebook = r => prontaPerFacebook(r, nostriContattiRef.current.get(r.id) || 0, false);
   const applicaFiltriImport = rows => (rows||[]).filter(r =>
+    (ambito === "tutte" || r.assegnata_a === idUtente) &&
     (!importPronteScraper || ePronta(r)) &&
     (!importPronteFacebook || ePerFacebook(r)) &&
     (!importDominiDiscordi || dominiDiscordi(r)) &&
@@ -4513,6 +4677,7 @@ function App() {
       // HubSpot), ma contato sempre nella sua casella e raggiungibile con un clic (non si perde niente).
       if (passoFiltro ? p !== passoFiltro : (p === "inviati" || p === "fermi" || p === "azienda")) return false;
     }
+    if (ambito !== "tutte" && proprietarioContatto(r) !== idUtente) return false;
     return cercaInContatto(r, contattiSearch);
   });
   // Larghezze colonne Ricerca Aziende (px). Gli indici seguono la POSIZIONE in
@@ -4552,6 +4717,14 @@ function App() {
   const righeUtenti = utenti.chi === idUtente ? utenti.righe : undefined;
   const mioProfilo = righeUtenti === undefined ? undefined : mioProfiloDa(righeUtenti, idUtente);
   const sonoAdmin = mioProfilo?.stato === "attivo" && mioProfilo.ruolo === "admin";
+  // 23/12/2026: «Mie / Tutte». Vale solo per le due LISTE: code e conteggi del motore lavorano per tutti.
+  const [sceltaDiChi, setSceltaDiChi] = useState(null);
+  const ambito = ambitoDiChi(sceltaDiChi, mioProfilo?.ruolo);
+  const aziendeInMemoria = React.useMemo(() => new Map((importDati.rows || []).map(a => [a.id, a])), [importDati.rows]);
+  // La lista aziende, se letta, e' piu' fresca della copia dentro il contatto.
+  const righeDiChi = filtroDiChi(importDati.rows, ambito, idUtente);
+  const proprietarioContatto = c => aziendeInMemoria.has(c.company_id) ? aziendeInMemoria.get(c.company_id).assegnata_a : c.companies?.assegnata_a;
+  const scegliDiChi = k => { setSceltaDiChi(k); setImportSelected(new Set()); setContattiSelected(new Set()); };   // niente selezionati fuori vista
   const profiloSalvato = riga => setUtenti(u => !u.righe ? u
     : {...u, righe:[...u.righe.filter(p => p.id !== riga.id), riga].sort((a, b) => a.nome.localeCompare(b.nome, "it"))});
   const [authEmail, setAuthEmail] = useState('');
@@ -7063,6 +7236,16 @@ function App() {
   giroPlanciaRef.current = leggiPlancia;
   useEffect(() => { queueCountsRef.current = queueCounts; }, [queueCounts]);
 
+  // 23/12/2026: quando questa pagina PRENDE il comando, i proprietari si ricopiano da HubSpot. Una volta per presa di comando.
+  const allineaRef = React.useRef(null);
+  const allineatoAlComandoRef = React.useRef(false);
+  useEffect(() => {
+    if (comando.alComando !== true) { allineatoAlComandoRef.current = false; return; }
+    if (allineatoAlComandoRef.current || !sbSettings["azure_agent_url"]) return;
+    allineatoAlComandoRef.current = true;
+    allineaRef.current?.();
+  }, [comando.alComando, sbSettings["azure_agent_url"]]);
+
   // ── IL LUCCHETTO: il giro ogni 60 secondi ───────────────────────────────
   // Parte subito dopo il login e poi ogni minuto. Dipende dal solo fatto di
   // essere entrati (`!!authSession`), non dall'oggetto sessione, che si
@@ -7283,7 +7466,7 @@ function App() {
       if (esclusi > 0) {
         pushLog("info", `⬡ Altri ${esclusi} contatti sono pronti ma NON fanno parte di questa ricerca: restano fermi, inviali tu quando vuoi`);
       }
-      avviaLemlist(daInviare);
+      avviaLemlist(daInviare, {automatico:true});
     }
   };
 
@@ -7646,11 +7829,11 @@ function App() {
     const dedup = await checkDedup(parsedRows.map(r => r["Sito web"] || r["sito_web"] || ""), parsedRows.map(r => r["Partita IVA"] || r["partita_iva"] || ""));
     // Senza un controllo duplicati attendibile non si importa: il risultato sarebbe indistinguibile da "nessun duplicato".
     if (dedup.errore) throw new Error(`Controllo duplicati fallito (${dedup.errore}). Import annullato.`);
-    const dupCount = parsedRows.filter(r => {
-      const s = normSito(r["Sito web"] || r["sito_web"] || "");
-      const p = String(r["Partita IVA"] || r["partita_iva"] || "").trim();
-      return dedup.sitiFnd.has(s) || dedup.piveFnd.has(p);
-    }).length;
+    const doppie = parsedRows.map(r => ({sito: normSito(r["Sito web"] || r["sito_web"] || ""), piva: String(r["Partita IVA"] || r["partita_iva"] || "").trim()}))
+      .filter(k => dedup.sitiFnd.has(k.sito) || dedup.piveFnd.has(k.piva));
+    const dupCount = doppie.length;
+    const gruppi = gruppiDoppioni(doppie, dedup.righe, idUtente, normSito);
+    if (dupCount) pushLog("info", `⬡ ${testoGruppiDoppioni(gruppi)}`);
     setDedupResult({nuove: rowCount - dupCount, duplicate: dupCount, totale: rowCount});
     if (dupCount > 0) pushLog("ok", `⬡ Dedup: ${rowCount - dupCount} nuove · ${dupCount} già in DB (invio solo le nuove)`);
     else              pushLog("ok", `⬡ Dedup: tutte le ${rowCount} aziende sono nuove`);
@@ -7658,7 +7841,19 @@ function App() {
     // Riusa il risultato del controllo qui sopra invece di rifarlo: due interrogazioni identiche possono dare esiti diversi.
     const r = recordsDaEasybusiness(parsedRows, dedup.sitiFnd, dedup.piveFnd);
     if (r.scartate) pushLog("error", `✕ ${r.scartate} righe scartate: ragione sociale vuota dopo la mappatura${r.righeScartate.length ? ` (righe ${r.righeScartate.join(", ")})` : ""}`);
-    return {records: r.records, gia: rowCount - r.nuove, scartate: r.scartate, rowCount, nuoveContate: r.nuove, onConflict: "nome,partita_iva", fonte: "easybusiness", fileNome: file.name};
+    return {records: r.records, gia: rowCount - r.nuove, scartate: r.scartate, rowCount, nuoveContate: r.nuove, onConflict: "nome,partita_iva", fonte: "easybusiness", fileNome: file.name, gruppi};
+  };
+  const scaricaColleghi = (righe) => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["\ufeff" + csvColleghi(righe, righeUtenti)], {type:"text/csv;charset=utf-8;"}));
+    a.download = "aziende_dei_colleghi.csv";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  // Con aziende di colleghi si offre prima l'elenco in CSV, poi la conferma di sempre. `puoi` false = niente da caricare, solo l'elenco.
+  const confermaCarica = async (testo, colleghi, puoi = true) => {
+    if (colleghi.length && await customConfirm(`${testo}\n\nScarico l'elenco (CSV) delle ${colleghi.length} aziende dei colleghi?`)) scaricaColleghi(colleghi);
+    return puoi && await customConfirm(testo, {verde:true});
   };
   const rifiutaCarica = async (m) => {
     pushLog("warn", `⛔ Carica lista: ${m}`);
@@ -7696,20 +7891,40 @@ function App() {
 
       let prep;
       if (mode === "manual") {
-        const records = recordsManuali(manualRows);
-        // L'inserimento manuale non ha mai controllato i doppioni ne' usato onConflict: com'era (gia = null lo dice nella conferma).
-        prep = {records, gia: null, scartate: 0, rowCount: records.length, nuoveContate: records.length, onConflict: null, fonte: "manuale", fileNome: null};
+        // 23/12/2026: stesso controllo del file, su sito e nome. Controllo fallito = non si carica.
+        const tutte = recordsManuali(manualRows);
+        const dedup = await checkDedup(tutte.map(r => r.sito_web || ""), [], tutte.map(r => r.nome));
+        if (dedup.errore) { pushLog("error", `✕ Controllo duplicati fallito (${dedup.errore}): non carico.`); showToast("✕ Controllo duplicati fallito: non carico", C.red); return; }
+        const s = smistaManuali(tutte, dedup.righe, normSito);
+        const descrivi = a => `${a.nome} (${nomeDiChi(a.assegnata_a, righeUtenti)}, ${a.stato})`;
+        for (const r of s.stessoSito) pushLog("warn", `⬡ ${r.nome}: il sito ${r.sito_web} è già in archivio, non la carico`);
+        let records = s.nuove;
+        if (s.omonime.length) {
+          // «No» (o clic fuori) = si caricano solo le altre; niente parte comunque senza la conferma del lotto, qui sotto.
+          if (await customConfirm(
+            `Nome uguale a un'azienda già in archivio (il sito no):\n\n${s.omonime.slice(0, 8).map(o => `· ${o.record.nome} → ${o.trovate.slice(0, 3).map(descrivi).join("; ")}`).join("\n")}`
+            + `${s.omonime.length > 8 ? `\n… e altre ${s.omonime.length - 8}` : ""}\n\nPossono essere omonimi veri. Carico anche queste?`))
+            records = [...s.nuove, ...s.omonime.map(o => o.record)];
+        }
+        const doppie = s.stessoSito.map(r => ({sito: normSito(r.sito_web), piva: ""}));
+        prep = {records, gia: tutte.length - records.length, scartate: 0, rowCount: tutte.length, nuoveContate: records.length, onConflict: null, fonte: "manuale", fileNome: null,
+          gruppi: gruppiDoppioni(doppie, dedup.righe, idUtente, normSito)};
       } else {
         if (!csvFile) { showToast("⚠ Scegli prima un file"); return; }
         try { prep = await preparaDaFile(csvFile); }
         catch (err) { pushLog("error", `✕ Errore file: ${err.message}`); showToast(`✕ ${err.message}`, C.red); return; }
       }
       const nome = nomeLotto(mode === "manual" ? null : csvFile.name);
+      // Di chi sono le gia' presenti; il dettaglio dei gruppi solo se ce n'e'.
+      const colleghi = [...new Set(prep.gruppi?.colleghi || [])];   // una riga per azienda, anche se il file la ripete
+      const t = testoConfermaCarica({nome, nuove: prep.records.length, gia: prep.gia, scartate: prep.scartate,
+        gruppi: prep.gia ? testoGruppiDoppioni(prep.gruppi) : ""});
       if (!daCaricare({nuove: prep.records.length})) {
-        const t = testoConfermaCarica({nome, nuove: prep.records.length, gia: prep.gia, scartate: prep.scartate});
-        pushLog("warn", `⬡ ${t}`); showToast(`⬡ ${t}`); return;
+        pushLog("warn", `⬡ ${t}`);
+        if (colleghi.length) await confermaCarica(t, colleghi, false); else showToast(`⬡ ${t}`);
+        return;
       }
-      if (!await customConfirm(testoConfermaCarica({nome, nuove: prep.records.length, gia: prep.gia, scartate: prep.scartate}), {verde:true})) {
+      if (!await confermaCarica(t, colleghi)) {
         pushLog("info", "Carica lista annullato: non ho scritto niente."); return;
       }
       // 2° controllo: DOPO la conferma, subito prima di scrivere. Da qui le code di questa pagina aspettano (lavoroAManoRef): il lavoro occupa la pipeline.
@@ -7792,7 +8007,7 @@ function App() {
         // righe che il filtro ha gia' escluso.
         // hubspot_id: serve alla colonna «HubSpot». Senza, direbbe "no" a tutte
         // le righe — una colonna che mente e' peggio di una che manca.
-        const r = await fetch(`${sbUrl}/rest/v1/companies?select=id,nome,sito_web,linkedin_url,pagina_verificata_il,domini_verificati_il,citta,stato,settore,settore_confidenza,semaforo_verifica,fatturato,icebreaker,partita_iva,hs_lifecyclestage,hs_contatti,hubspot_id,sito_letto_il,phantom_esito_il,email_generica,facebook_visto_il,facebook_coda_il${filter}&order=creato_il.desc,id.desc&limit=${BATCH}&offset=${offset}`, {
+        const r = await fetch(`${sbUrl}/rest/v1/companies?select=id,nome,sito_web,linkedin_url,pagina_verificata_il,domini_verificati_il,citta,stato,settore,settore_confidenza,semaforo_verifica,fatturato,icebreaker,partita_iva,hs_lifecyclestage,hs_contatti,hubspot_id,sito_letto_il,phantom_esito_il,email_generica,facebook_visto_il,facebook_coda_il,assegnata_a${filter}&order=creato_il.desc,id.desc&limit=${BATCH}&offset=${offset}`, {
           headers: {apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, Prefer:"count=none"}
         });
         // Con un lotto scelto, 400 = la colonna `lotto_id` non c'e' (migration v43 non applicata): niente pagina vuota, si dichiara e si torna a «Tutti».
@@ -8424,7 +8639,7 @@ function App() {
     for (let i = 0; i < mancanti.length; i += 300) {   // l'URL ha un limite di lunghezza
       const parte = mancanti.slice(i, i + 300);
       const extra = await sbTutte(sbUrl, h,
-        `companies?id=in.(${parte.join(",")})&select=id,nome,settore,sito_web,fatturato,hubspot_id,stato&order=id.asc`);
+        `companies?id=in.(${parte.join(",")})&select=id,nome,settore,sito_web,fatturato,hubspot_id,stato,assegnata_a&order=id.asc`);
       for (const a of extra) reg.set(a.id, a);
     }
     return righe.map(r => {
@@ -8443,7 +8658,8 @@ function App() {
                                 hubspot_id: a.hubspot_id,
                                 // 21/12/2026: lo stato dell'azienda, da MOSTRARE accanto al nome nel cassetto «Aspettano l'azienda» (dove e' ferma). Dato da
                                 // mostrare, non su cui decidere: va bene dalla memoria (la lista aziende ha `stato`). La decisione resta `hubspot_id`.
-                                stato: a.stato}};
+                                stato: a.stato,
+                                assegnata_a: a.assegnata_a}};
     });
   };
 
@@ -9649,7 +9865,34 @@ function App() {
   // La coda dello Scraper (`scraper_coda_il`) NON e' fra le colonne in memoria (non si aggiunge peso a una lettura da ~4.000 righe per questo): si legge
   // adesso, SOLO gli id in coda (di solito zero, al massimo qualche centinaio), una volta per clic. TRE ESITI: se la lettura fallisce NON si smista —
   // «non ho potuto leggere la coda» non e' «la coda e' vuota», e smistare cosi' rimetterebbe a zero la data di chi e' gia' in coda.
+  // La copia dei proprietari (POST /hubspot/proprietari/allinea). Fallita = si tiene la copia e lo si dice una volta.
+  const allineaInCorsoRef = React.useRef(false);
+  const allineaAvvisatoRef = React.useRef(false);
+  const allineaNoteRef = React.useRef(null);
+  const allineaProprietari = async () => {
+    const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
+    if (!base || allineaInCorsoRef.current) return;
+    allineaInCorsoRef.current = true;
+    try {
+      let esito;
+      try {
+        const r = await chiamaAgente(base, "/hubspot/proprietari/allinea", {});
+        esito = leggiRispostaAllinea(r.status, await r.json().catch(() => null));
+      } catch(e) { esito = leggiRispostaAllinea(0, null); }
+      if (!esito.avviso) allineaAvvisatoRef.current = false;
+      else if (!allineaAvvisatoRef.current) { allineaAvvisatoRef.current = true; pushLog("warn", `⚠ ${esito.avviso}`); }
+      if (esito.note && esito.note !== allineaNoteRef.current) { allineaNoteRef.current = esito.note; pushLog("info", `⬡ Proprietari: ${esito.note}`); }
+      if (esito.cambiate > 0) {
+        pushLog("ok", `✓ Proprietari da HubSpot: ${esito.cambiate} aziende aggiornate`);
+        if (importDati.open) await openImportDati(true);
+        else if (contattiRun.loaded) await fetchContattiRun();
+      }
+    } finally { allineaInCorsoRef.current = false; }
+  };
+  allineaRef.current = allineaProprietari;
+
   const cercaPersone = async () => {
+    allineaProprietari();   // non si aspetta: lo smistamento non dipende dal proprietario, e un agente muto non deve fermarlo
     const daSelezione = importSelected.size > 0;
     // 17/12/2026 — Alberto: «solo le pronte». Senza selezione non si lavora piu'
     // su tutte le aziende in vista (la conferma diceva «tutte 3979» e sembrava
@@ -10325,7 +10568,7 @@ function App() {
   const smontataRef = React.useRef(false);
   useEffect(() => { smontataRef.current = false; return () => { smontataRef.current = true; }; }, []);
   // ── SMONTAGGIO DEL MONITOR: FINE ──
-  const avviaLemlist = async (soloQuesti = null) => {
+  const avviaLemlist = async (soloQuesti = null, {automatico = false} = {}) => {
     if (!await webhookPronto("cercaEmail", "Carica Contatti Trovati")) { pushLog("error","✕ Invio annullato"); return; }
     // Fetcha i dettagli completi dei contatti selezionati da Supabase
     const {url:sbUrlF, key:sbKeyF} = getSbCreds();
@@ -10338,6 +10581,19 @@ function App() {
     let verificataDi = new Map();
     if (Array.isArray(soloQuesti)) {
       contactIds = soloQuesti;
+      // 23/12/2026: da solo parte solo per le aziende di chi puo' inviare da solo. Proprietari e profili si rileggono ADESSO (si decide di mandare
+      // posta); lettura fallita = fermo. L'invio a mano non passa di qui.
+      if (automatico) {
+        let lette = null;
+        try {
+          lette = await sbTutte(sbUrlF, {apikey:sbKeyF, Authorization:`Bearer ${sbBearer()}`},
+            `contacts?id=in.(${contactIds.join(",")})&select=id,companies(assegnata_a)&order=id.asc`);
+        } catch(e) { lette = null; }
+        const s = chiPuoPartireDaSolo(contactIds, lette, await leggiProfili());
+        if (s.fermi.length) pushAttenzione(`⏸ ${s.fermi.length} contatt${s.fermi.length===1?"o NON parte":"i NON partono"} da sol${s.fermi.length===1?"o":"i"} (${frasiFermi(s.fermi)}). Se vuoi, selezionali e mandali a mano.`);
+        contactIds = s.partono;
+        if (!contactIds.length) return;
+      }
       pushLog("info", `⬡ Invio limitato ai ${contactIds.length} contatti appena lavorati`);
     } else if (contattiSelected.size > 0) {
       // Un contatto gia' "inviato" e' gia' su HubSpot: rimandarlo fa creare un
@@ -11556,7 +11812,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.5</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.6</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -11886,6 +12142,7 @@ function App() {
               :mioProfilo===undefined?"Verifico chi sei…":"Le impostazioni le cambia un amministratore."}</div>
 
             <SezioneUtenti key={idUtente} righe={righeUtenti} mio={mioProfilo} onSalvato={profiloSalvato} onRiprova={caricaProfili} conferma={customConfirm} showToast={showToast}/>
+            {sonoAdmin&&<SezioneDiario profili={righeUtenti}/>}
 
 
             {/* 22/12/2026: i campi si mostrano solo se le impostazioni sono state LETTE. Vuoti e con «Salva», si scriverebbe sopra valori che non si vedono. */}
@@ -12122,6 +12379,7 @@ function App() {
                           <BottoneAiuto cap="aziende" apri={apriManuale} style={{alignSelf:"center"}}/>
                         </div>
                         <div style={{display:"flex",gap:6,alignItems:"center"}}>
+                          <DiChi ambito={ambito} onScegli={scegliDiChi} idUtente={idUtente} righe={importDati.loading?null:importDati.rows}/>
                           {(()=>{
                             const filteredRows = applicaFiltriImport(importDati.rows);
                             const allSel = filteredRows.length>0 && filteredRows.every(r=>importSelected.has(r.id));
@@ -12309,9 +12567,9 @@ function App() {
                                 suggerimento (qui e nella colonna Stato): la spiegazione di ogni stato, che stava nei vecchi chip, e' passata li'. */}
                             {(()=>{
                               const perStato = {};
-                              importDati.rows.forEach(r=>{ perStato[r.stato] = (perStato[r.stato]||0)+1; });
+                              righeDiChi.forEach(r=>{ perStato[r.stato] = (perStato[r.stato]||0)+1; });
                               return GRUPPI_STATO_AZIENDA.map(g=>{
-                                const n = importDati.rows.filter(r=>gruppoAzienda(r.stato)===g.id).length;
+                                const n = righeDiChi.filter(r=>gruppoAzienda(r.stato)===g.id).length;
                                 const on = importStatoFilter.has(g.id);
                                 const elenco = g.stati.map(k=>{
                                   const d = (STATI_FILTRO.find(x=>x.k===k)||{}).desc;
@@ -12417,10 +12675,10 @@ function App() {
                             {/* ── Tendine settore e confidenza ── */}
                             {(()=>{
                               const selStyle = {padding:"3px 7px",borderRadius:5,border:"1px solid rgba(148,163,184,0.25)",background:"#0d1117",color:C.text,fontSize:10,cursor:"pointer",maxWidth:170};
-                              const settori = [...new Set(importDati.rows.map(r=>r.settore).filter(Boolean))].sort();
-                              const senzaSettore = importDati.rows.filter(r=>!r.settore).length;
+                              const settori = [...new Set(righeDiChi.map(r=>r.settore).filter(Boolean))].sort();
+                              const senzaSettore = righeDiChi.filter(r=>!r.settore).length;
                               const CONF = [{k:"alta",label:"Alta"},{k:"media",label:"Media"},{k:"bassa",label:"Bassa"}];
-                              const senzaConf = importDati.rows.filter(r=>!r.settore_confidenza).length;
+                              const senzaConf = righeDiChi.filter(r=>!r.settore_confidenza).length;
                               return (
                                 <>
                                   <select value={importSettoreFilter} onChange={e=>setImportSettoreFilter(e.target.value)}
@@ -12428,7 +12686,7 @@ function App() {
                                     style={{...selStyle,borderColor:importSettoreFilter?"#3b82f6":"rgba(148,163,184,0.25)",color:importSettoreFilter?"#93c5fd":C.text}}>
                                     <option value="">Settore: tutti</option>
                                     {settori.map(s=>{
-                                      const n = importDati.rows.filter(r=>r.settore===s).length;
+                                      const n = righeDiChi.filter(r=>r.settore===s).length;
                                       return <option key={s} value={s}>{s} ({n})</option>;
                                     })}
                                     {senzaSettore>0&&<option value="__vuoto__">— senza settore ({senzaSettore})</option>}
@@ -12438,7 +12696,7 @@ function App() {
                                     style={{...selStyle,borderColor:importConfFilter?"#3b82f6":"rgba(148,163,184,0.25)",color:importConfFilter?"#93c5fd":C.text}}>
                                     <option value="">Confidenza: tutte</option>
                                     {CONF.map(({k,label})=>{
-                                      const n = importDati.rows.filter(r=>r.settore_confidenza===k).length;
+                                      const n = righeDiChi.filter(r=>r.settore_confidenza===k).length;
                                       if(n===0) return null;
                                       return <option key={k} value={k}>{label} ({n})</option>;
                                     })}
@@ -12487,7 +12745,7 @@ function App() {
                                 mai?». Il conteggio si vede sempre, zero
                                 compreso. */}
                             {(()=>{
-                              const n = (importDati.rows||[]).filter(dominiDiscordi).length;
+                              const n = righeDiChi.filter(dominiDiscordi).length;
                               return (
                                 <button onClick={async ()=>{
                                     const attiva = !importDominiDiscordi;
@@ -12536,7 +12794,7 @@ function App() {
                                 Senza, si scopre dopo — ed e' gia' successo. */}
                             {(()=>{
                               const n = applicaFiltriImport(importDati.rows).length;
-                              const tot = importDati.rows.length;
+                              const tot = righeDiChi.length;
                               const filtrato = importStatoFilter.size>0||importSettoreFilter||importConfFilter||importSearch;
                               return (
                                 <div style={{display:"flex",alignItems:"center",gap:6,marginLeft:"auto"}}>
@@ -12631,7 +12889,8 @@ function App() {
                                       <tr key={row.id}
                                         onMouseDown={nienteSelezioneTesto}
                                         onClick={(e)=>selezionaRiga(e, row.id, ordineVisibile, ancoraAziende, setImportSelected)} style={{borderBottom:`1px solid rgba(59,130,246,0.07)`,background:importSelected.has(row.id)?"rgba(59,130,246,0.15)":i%2===0?"transparent":"rgba(59,130,246,0.03)",cursor:"pointer"}}>
-                                        <td style={{padding:"5px 14px",color:C.text,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.nome}</td>
+                                        <td style={{padding:"5px 14px",color:C.text,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.nome}
+                                          {ambito==="tutte"&&<span title="Di chi è" style={{marginLeft:6,fontSize:9,fontWeight:400,color:C.muted}}>{nomeDiChi(row.assegnata_a, righeUtenti)}</span>}</td>
                                         {/* Sito modificabile: correggere un indirizzo sbagliato qui
                                             e poi rilanciare la classificazione e' piu' rapido che
                                             passare dal tab Code, e vale anche per le aziende che un
@@ -12771,6 +13030,8 @@ function App() {
                           {/* Stesso selettore di Ricerca Aziende: senza, i contatti delle
                               run passate restavano invisibili e non c'era modo di
                               rimandarli a HubSpot o Lemlist dall'interfaccia. */}
+                          <DiChi ambito={ambito} onScegli={scegliDiChi} idUtente={idUtente} proprietarioDi={proprietarioContatto}
+                            righe={contattiRun.loaded&&!contattiRun.loading?contattiRun.rows:null}/>
                           <Selettore label="Vista" valore={contattiSoloAperti?"aperto":"tutte"}
                             opzioni={[
                               {v:"aperto",   testo:"Lavoro aperto", titolo:"Senza gli inviati: quello che aspetta ancora qualcosa (si legge all'ingresso)"},
@@ -13105,6 +13366,7 @@ function App() {
                                                       style={{color:C.yellow,marginRight:4,cursor:"help"}}>⚠</span>
                                               )}
                                               {ct.companies?.nome||"—"}
+                                              {ambito==="tutte"&&<span title="Di chi è l'azienda" style={{marginLeft:6,fontSize:9,color:C.muted}}>{nomeDiChi(proprietarioContatto(ct), righeUtenti)}</span>}
                                               {/* 21/12/2026: nel cassetto «Aspettano l'azienda» si vede dove e' ferma l'azienda, e un clic porta alla linguetta di Da guardare che la mostra
                                                   (stessa navigazione di barra e pulsanti: `setCodeSubTab` + `setTab("revisione")`). */}
                                               {passoDi(ct) === "azienda" && (()=>{
