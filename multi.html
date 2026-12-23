@@ -759,7 +759,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.10";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.11";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1388,10 +1388,25 @@ const puoDecidere = (mio, idUtente, assegnataA) => {
 };
 const fraseAltrui = (n, cosa) => n > 0 ? `${n} ${cosa} non ${n === 1 ? "è tua: resta fuori" : "sono tue: restano fuori"}.` : "";
 // Il «no» dell'agente (403 non_tuoi, 400 id_non_validi, 503): non e' un guasto, si racconta col suo motivo. null = non e' uno di questi.
-const fraseRifiuto = (status, corpo) =>
-  status === 403 && corpo?.esito === "non_tuoi" ? `l'agente non lavora aziende non tue (${corpo.motivo || "senza motivo"}${corpo.ids?.length ? `; id ${corpo.ids.slice(0, 6).join(", ")}` : ""})`
-    : status === 400 && corpo?.esito === "id_non_validi" ? `l'agente non accetta questi id: ${corpo.motivo || "senza motivo"}`
+// 23/12/2026: `CHI_E` lo riempie la pagina. Da qui passano tutti i rifiuti, quindi qui si dicono i NOMI (l'id solo se manca) e, su «non tue», si
+// rileggono i proprietari: la riga in memoria era vecchia, e ogni clic rimandava gli stessi id. Non si rilancia da soli.
+const CHI_E = {persona:null, azienda:null, rileggi:null};
+const fraseRifiuto = (status, corpo, cosa) => {
+  if (status === 403 && corpo?.esito === "non_tuoi") {
+    CHI_E.rileggi?.();
+    const primi = (corpo.ids || []).slice(0, 6), nome = id => CHI_E[cosa]?.(id), senza = primi.filter(id => !nome(id));
+    const chi = [...primi.map(nome).filter(Boolean), ...(senza.length ? [`id ${senza.join(", ")}`] : [])].join(", ");
+    return `l'agente non lavora aziende non tue (${corpo.motivo || "senza motivo"}${chi ? `; ${chi}` : ""})`;
+  }
+  return status === 400 && corpo?.esito === "id_non_validi" ? `l'agente non accetta questi id: ${corpo.motivo || "senza motivo"}`
     : status === 503 && corpo?.motivo ? `l'agente non può controllare adesso: ${corpo.motivo}` : null;
+};
+// Il rifiuto del database (trigger v45, codice 42501) detto in parole, invece del JSON.
+const fraseScrittura = testo => {
+  if (!/\b42501\b/.test(testo)) return testo;
+  CHI_E.rileggi?.();
+  return "il database non te l'ha permesso: fra le scelte c'è un'azienda che non è tua, o non lo è più. Rileggo di chi sono: poi riprova";
+};
 // `davanti` puo' essere 0 anche in coda (l'agente lavora per un'altra pagina): «0 prima di te» sarebbe una frase senza senso.
 const fraseCoda = davanti => davanti > 0 ? `in coda: ${davanti} prima di te` : "in coda: l'agente è occupato con un altro lavoro";
 // Le righe del file GIA' presenti, ognuna in un gruppo solo: esclusa > tua > di un collega > di nessuno. COSA e' doppio lo decide il chiamante
@@ -2083,7 +2098,7 @@ const creaInfoInsieme = async (ids, {base, log, attendi, adesso, tettoMs = TETTO
   try {
     const r = await chiamaAgente(base, "/email-azienda/avvia", {companyIds: ids, coda: true});
     if (!r.ok) {
-      const no = [400, 403, 503].includes(r.status) ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+      const no = [400, 403, 503].includes(r.status) ? fraseRifiuto(r.status, await r.json().catch(() => null), "azienda") : null;
       nonCreati(no || `l'agente ha risposto HTTP ${r.status}`); return;
     }
     const dati = await r.json().catch(() => ({}));
@@ -5161,6 +5176,21 @@ function App() {
     if (fuori && chiedi && !await customConfirm(`Lavoro solo sulle tue (${mie.size}).`)) return;
     return fa();
   };
+  // 23/12/2026: dopo un «non tue» i proprietari in memoria sono vecchi. Solo id e proprietario, e solo dopo un rifiuto.
+  const rileggiProprietari = async () => {
+    const {url, key} = getSbCreds(); if (!url || !key) return;
+    try {
+      const righe = await sbTutte(url, {apikey:key, Authorization:`Bearer ${sbBearer()}`}, "companies?select=id,assegnata_a&order=id.asc");
+      const chi = new Map(righe.map(a => [a.id, a.assegnata_a]));
+      setImportDati(p => ({...p, rows:p.rows.map(r => chi.has(r.id) ? {...r, assegnata_a:chi.get(r.id)} : r)}));
+      setContattiRun(p => ({...p, rows:p.rows.map(c => chi.has(c.company_id) ? {...c, companies:{...c.companies, assegnata_a:chi.get(c.company_id)}} : c)}));
+    } catch(e) {
+      pushLog("warn", `⚠ Non ho potuto rileggere di chi sono le aziende (${e.message}): ricarica la pagina prima di riprovare`);
+    }
+  };
+  CHI_E.rileggi = rileggiProprietari;
+  CHI_E.azienda = id => aziendeInMemoria.get(id)?.nome || null;
+  CHI_E.persona = id => { const c = contattiRun.rows.find(r => r.id === id); return (c && [c.nome_completo, c.companies?.nome].filter(Boolean).join(" — ")) || null; };
   const [contattiSettoreEdit, setContattiSettoreEdit] = useState({});
   const [contattiRuoloEdit, setContattiRuoloEdit] = useState({});
   const salvaRuoloInCorsoRef = React.useRef(new Set());   // un salvataggio alla volta per persona
@@ -6811,7 +6841,8 @@ function App() {
       // La definizione e' `CONTATTI_PRONTI`, la STESSA che usa l'invio «manda
       // tutti i pronti»: vedi il commento sulla costante. Se cambia la regola,
       // cambia in un punto solo e i due numeri non possono divergere.
-      cnt(`contacts?${CONTATTI_PRONTI}&select=${CONTATTI_PRONTI_SELECT}&limit=1`),
+      // 23/12/2026: per chi non è admin solo le proprie, come il passo «Pronti» e l'invio. null = non so chi sono: «—».
+      soloDi === null ? null : cnt(`contacts?${CONTATTI_PRONTI}&select=${CONTATTI_PRONTI_SELECT}&limit=1` + (soloDi ? `&companies.assegnata_a=eq.${soloDi}` : "")),
       // FACEBOOK DA DECIDERE — 17/12/2026 (v7.1; dalla v8.12 sta in «Altro», nel badge e nella linguetta di Da guardare, non piu' in una casella sua). Stessa regola dell'estensione: la proposta e' scritta dal
       // giro automatico (`facebook_proposta`) e l'azienda e' ancora in coda (`facebook_coda_il`) = aspetta una decisione.
       // Misurato il 17/12: 3 (tutte «da_confermare»). Un numero solo, come gli altri: nessuna tabella, nessun timer in piu'.
@@ -7262,6 +7293,17 @@ function App() {
   // Stato della fase classifica isolato — evita che ogni cambio di fasi resetti il polling
   const classificaStato = React.useMemo(() => fasi.find(f => f.id === "classifica")?.stato, [fasi]);
 
+  // ── RICLASSIFICA DI UN ALTRO: INIZIO ──
+  // 23/12/2026: `pipeline_state` è condiviso. Una pagina vede «in corso» anche la riclassifica a mano lanciata altrove, la segue, e alla fine diceva
+  // «✓ Tutte le aziende classificate», che era falso. Il segno resta finché la fase è aperta (l'avanzamento poi riscrive il dettaglio).
+  useEffect(() => {
+    const c = fasi.find(f => f.id === "classifica");
+    const det = c?.dettaglio || "";
+    if (!c || (c.stato !== "in_corso" && c.stato !== "attesa_utente") || /^Azure classificatore/.test(det)) riclassificaSceltaRef.altrui = false;
+    else if (/scelt[ae] (a mano|da te)/.test(det) && !riclassificaSceltaRef.current) riclassificaSceltaRef.altrui = true;
+  }, [fasi]);
+  // ── RICLASSIFICA DI UN ALTRO: FINE ──
+
   // Polling classificazione ogni 15s quando è attesa_utente o in_corso
   useEffect(() => {
     const stato = classificaStato;
@@ -7299,12 +7341,16 @@ function App() {
               const ill = ur.siti_illeggibili || 0;
               const scelte = riclassificaSceltaRef.current;
               riclassificaSceltaRef.current = 0;
+              const altrui = !scelte && riclassificaSceltaRef.altrui;
+              riclassificaSceltaRef.altrui = false;
               const esito = scelte
                 ? `riclassificate ${ur.totale ?? scelte}${ill ? `, ${ill} col sito illeggibile` : ", tutte lette"}`
+                : altrui ? `riclassifica a mano finita: ${ur.totale ?? "?"} aziende${ill ? `, ${ill} col sito illeggibile` : ""}`
                 : (ill ? `Tutte le aziende classificate (${ill} col sito illeggibile)` : "Tutte le aziende classificate");
               setFaseS("classifica","completato",{completato:new Date().toISOString(),dettaglio:esito});
               sbWritePipelineState("classifica","completato",esito);
-              pushLog("ok",`✓ Classificazione completata — ${esito}`);
+              if (altrui) pushLog("ok", `ℹ È finita la riclassifica lanciata da un'altra pagina (${ur.totale ?? "?"} aziende)`);
+              else pushLog("ok",`✓ Classificazione completata — ${esito}`);
               // L'Info sulle aziende classificate in QUESTO giro: `classificato_il`
               // dall'avvio del giro in poi. Vale per tutte le classificazioni —
               // automatica, tutta la coda, 🏷 Classifica — perche' passano tutte
@@ -7329,7 +7375,21 @@ function App() {
             // lasciare traccia. Senza questo controllo il polling prosegue per ore
             // su una classificazione che non esiste piu', ripetendo sempre la
             // stessa riga di log — che e' proprio il sintomo osservato.
-            if (sj?.in_corso === false && !sj?.ultimo_run?.avviato_il && n > 0) {
+            // 23/12/2026: una riclassifica a mano dopo un riavvio non riprende (il rilancio qui sotto è la coda, senza id) e le scelte, che hanno ancora
+            // il settore di prima, non sono «in coda»: con n a zero il giro restava in attesa per sempre.
+            const aMano = !!(riclassificaSceltaRef.current || riclassificaSceltaRef.altrui);
+            if (sj?.in_corso === false && !sj?.ultimo_run?.avviato_il && (n > 0 || aMano)) {
+              if (aMano) {
+                riclassificaSceltaRef.current = 0;
+                riclassificaSceltaRef.altrui = false;
+                pushLog("warn", "⚠ L'agente si è riavviato durante una riclassifica a mano: non riprende da sola. Le aziende non ancora lavorate hanno il settore di prima: selezionale e rilanciala");
+                if (n === 0) {
+                  clearInterval(poll);
+                  setFaseS("classifica","bloccato",{dettaglio:"Riclassifica interrotta dal riavvio dell'agente"});
+                  sbWritePipelineState("classifica","bloccato","Riclassifica interrotta dal riavvio dell'agente");
+                  return;
+                }
+              }
               if (!rilancioAgenteRef.current && !alComandoPer("Rilancio del classificatore dopo il riavvio dell'agente")) {
                 // Lucchetto: ci pensa la pagina al comando.
               } else if (!rilancioAgenteRef.current) {
@@ -7730,7 +7790,8 @@ function App() {
     if (ricercaEmailInCorsoRef.current || ricercaEmailInCorsoRef.dubbia) return;
     // Manda la pagina che ha CERCATO (il lotto sta solo nella sua memoria), senza chiedere il comando. Col motore spento (pagina di prova) resta
     // il cancello di sempre, che qui non passa mai.
-    const puoInviare = () => (typeof MOTORE_ACCESO !== "undefined" && MOTORE_ACCESO) || alComandoPer("Auto-invio a HubSpot + Lemlist");
+    // 23/12/2026: a motore spento non è un'anomalia, è la regola: niente «Auto-invio saltato».
+    const puoInviare = () => typeof MOTORE_ACCESO !== "undefined" ? MOTORE_ACCESO : alComandoPer("Auto-invio a HubSpot + Lemlist");
     // 22/12/2026 (Alberto): con un lotto noto, per DECIDERE (e per riarmare la guardia) contano solo le persone della ricerca appena lanciata.
     // Alle 12:23, 8 contatti in coda senza nessuna ricerca hanno trattenuto l'invio di 14 gia' conclusi, senza un avviso. Lotto ignoto: come prima.
     // CHI parte non cambia: il lotto, meno gli oltre-lead. `tuttiPronti` serve solo al conto «altri N pronti ma non di questa ricerca».
@@ -9898,7 +9959,7 @@ function App() {
       // come avvio riuscito: la risposta e' un JSON valido, semplicemente non e'
       // quello che ci aspettiamo. Un errore HTTP va detto, non dedotto.
       if (!r.ok) {
-        const no = [400, 403, 503].includes(r.status) ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+        const no = [400, 403, 503].includes(r.status) ? fraseRifiuto(r.status, await r.json().catch(() => null), "azienda") : null;
         if (no) { pushLog("warn", `⬡ Ricerca email non avviata: ${no}`); showToast("⚠ Ricerca email non avviata (vedi il log)"); return; }
         const dettaglio = r.status === 404
           ? "l'agente Azure non ha l'endpoint /email-azienda — va aggiornato"
@@ -9908,7 +9969,7 @@ function App() {
         return;
       }
       const data = await r.json().catch(() => ({}));
-      if (data.status === "già_in_corso") { showToast("⚠ Ricerca email già in esecuzione"); return; }
+      if (data.status === "già_in_corso") { showToast("⚠ Ricerca email già in esecuzione"); pushLog("warn", "⬡ Ricerca email non avviata: l'agente sta già cercando. Riprova quando ha finito"); return; }
       if (data.status === "gia_in_coda") { showToast("⚠ Già in coda"); pushLog("warn", "⬡ Sono già tutte in coda per un'altra richiesta: non ne parte una nuova."); return; }
       const richiesta = data.richiesta ?? null, inCoda = data.status === "in_coda";
       if (!(data.status === "avviato" || (inCoda && richiesta !== null))) {
@@ -10069,7 +10130,7 @@ function App() {
     try {
       // 23/12/2026: `motore` = l'Info del motore, che lavora per tutti. Il tasto del referto e' il clic di una persona: vale «solo le tue».
       const r = await chiamaAgente(base, "/email-azienda/avvia", motivo === "referto" ? {companyIds: ids} : {companyIds: ids, motore: true});
-      const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+      const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null), "azienda") : null;
       if (no) { pushLog("warn", `⚠ Info dopo ${motivo}: ${no} — restano nel referto (voce 5)`); return; }
       const data = r.ok ? await r.json().catch(() => ({})) : {status:`HTTP ${r.status}`};
       if (data.status !== "avviato") {
@@ -10147,7 +10208,7 @@ function App() {
       const r = await chiamaAgente(base, "/classifica/avvia", {openai_model: sbSettings["openai_model"]||"gpt-4o-mini",
                               companyIds: ids, soloIcebreaker: true});
       if (!r.ok) {
-        const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+        const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null), "azienda") : null;
         if (no) { pushLog("warn", `⬡ ✍ Icebreaker non avviato: ${no}`); showToast("⚠ Non avviato (vedi il log)"); return; }
         const d = r.status === 404 ? "endpoint non trovato sull'agente" : `l'agente ha risposto ${r.status}`;
         pushLog("error", `✕ ✍ Icebreaker non avviato: ${d}`); showToast(`✕ ${d}`); return;
@@ -10202,16 +10263,13 @@ function App() {
     const avviso = avvisoRiclassifica((importDati.rows || []).filter(r => importSelected.has(r.id)));
     if (!await customConfirm(`Riclassificare ${ids.length} aziend${ids.length===1?"a":"e"} selezionat${ids.length===1?"a":"e"}?` +
                              (avviso ? `\n\n${avviso}` : ""))) return;
-    const {url:sbUrl, key:sbKey} = getSbCreds();
-    if (!sbUrl || !sbKey) { showToast("⚠ Credenziali Supabase mancanti"); return; }
-    // Reset settore → null così il classificatore le prende in carico
-    try {
-      await fetch(`${sbUrl}/rest/v1/companies?id=in.(${ids.join(",")})`, {
-        method:"PATCH",
-        headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=minimal"},
-        body: JSON.stringify({settore:null, aggiornato_il: new Date().toISOString()})
-      });
-    } catch(e) { showToast("✕ Errore reset settore: " + e.message); return; }
+    // 23/12/2026: il settore NON si azzera prima. Con gli id l'agente non filtra sul settore, e se non riesce a lavorare un'azienda (sito muto, errore,
+    // Stop) lascia apposta quello di prima: azzerarlo qui annullava la protezione, e con l'agente che rifiutava (503, «già_in_corso») il settore era perso.
+    // Un rifiuto va nel LOG, non solo nell'avviso di 3 secondi: in multi la pagina di chi era stato rifiutato mostrava il giro dell'altro, e sembrava il suo.
+    const nonPartita = motivo => {
+      pushLog("warn", `⬡ Classificatore non avviato: ${motivo}. La riclassifica di ${ids.length} aziend${ids.length===1?"a":"e"} NON è partita e il settore non è cambiato`);
+      showToast("⚠ Riclassifica non partita (vedi il log)");
+    };
     // Avvia classificatore solo su questi ID
     try {
       const r = await chiamaAgente(base, "/classifica/avvia", {
@@ -10222,16 +10280,16 @@ function App() {
       // Un errore HTTP va riconosciuto: la risposta resta un JSON valido, ma
       // non contiene lo status atteso e senza controllo passerebbe per successo.
       if (!r.ok) {
-        const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
-        if (no) { pushLog("warn", `⬡ Classificatore non avviato: ${no}`); showToast("⚠ Non avviato (vedi il log)"); return; }
+        const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null), "azienda") : null;
+        if (no) { nonPartita(no); return; }
         const dettaglio = r.status === 404 ? "endpoint non trovato sull'agente" : `l'agente ha risposto ${r.status}`;
-        pushLog("error", `✕ Classificatore non avviato: ${dettaglio}`);
+        pushLog("error", `✕ Classificatore non avviato: ${dettaglio}. La riclassifica non è partita e il settore non è cambiato`);
         showToast(`✕ ${dettaglio}`); return;
       }
       const data = await r.json().catch(() => ({}));
-      if (data.status === "già_in_corso") { showToast("⚠ Classificatore già in esecuzione"); return; }
+      if (data.status === "già_in_corso") { nonPartita("sta già lavorando a un altro giro, riprova quando ha finito"); return; }
       if (data.status !== "avviato") {
-        pushLog("error", `✕ Risposta inattesa dall'agente: ${JSON.stringify(data).slice(0,120)}`);
+        pushLog("error", `✕ Risposta inattesa dall'agente: ${JSON.stringify(data).slice(0,120)}. La riclassifica non risulta partita e il settore non è cambiato`);
         showToast("✕ Risposta inattesa dall'agente"); return;
       }
       pushLog("ok", `▶ Riclassificazione avviata su ${ids.length} aziend${ids.length===1?"a":"e"} selezionat${ids.length===1?"a":"e"}`);
@@ -10239,12 +10297,17 @@ function App() {
       // lavorava, e la pipeline risultava libera. Ora passa dalla scheda come
       // il giro automatico: «in corso», l'avanzamento, l'esito alla fine.
       riclassificaSceltaRef.current = ids.length;
+      riclassificaSceltaRef.altrui = false;
       const det0 = `riclassifica ${ids.length} aziend${ids.length===1?"a scelta":"e scelte"} da te`;
       setFaseS("classifica","in_corso",{iniziato:new Date().toISOString(), dettaglio:det0});
-      sbWritePipelineState("classifica","in_corso",det0);
+      sbWritePipelineState("classifica","in_corso",det0.replace("da te", "a mano"));
       showToast(`✓ Classificatore avviato su ${ids.length} aziend${ids.length===1?"a":"e"}`);
       setImportSelected(new Set());
-    } catch(e) { showToast("✕ Errore avvio classificatore: " + e.message); }
+    } catch(e) {
+      // Nessuna risposta non vuol dire «non partita»: si dice quello che si sa.
+      pushLog("error", `✕ Classificatore: nessuna conferma dall'agente che la riclassifica sia partita (${e.message}). La pagina non ha toccato il settore`);
+      showToast("✕ Errore avvio classificatore: " + e.message);
+    }
   }, [importSelected, importDati, sbSettings, getSbCreds, customConfirm, pushLog, showToast]);
 
   const rilanciPhantomSelezionate = useCallback(async () => {
@@ -11764,7 +11827,7 @@ function App() {
       // risposta sarebbe comunque un JSON valido e l'avvio verrebbe raccontato
       // come riuscito.
       if (!r.ok) {
-        const no = [400, 403, 503].includes(r.status) ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+        const no = [400, 403, 503].includes(r.status) ? fraseRifiuto(r.status, await r.json().catch(() => null), "persona") : null;
         if (no) {
           pushLog("warn", `⬡ Ricerca email non avviata: ${no}`);
           showToast("⚠ Ricerca email non avviata (vedi il log)");
@@ -11778,7 +11841,7 @@ function App() {
         return {esito:"errore"};
       }
       const data = await r.json().catch(() => ({}));
-      if (data.status === "già_in_corso") { showToast("⚠ Ricerca email già in esecuzione"); return {esito:"gia_in_corso"}; }
+      if (data.status === "già_in_corso") { showToast("⚠ Ricerca email già in esecuzione"); pushLog("warn", "⬡ Ricerca email non avviata: l'agente sta già cercando. Riprova quando ha finito"); return {esito:"gia_in_corso"}; }
       if (data.status === "gia_in_coda") {
         pushLog("warn", "⬡ Sono già tutte in coda per un'altra richiesta: non ne parte una nuova, e l'auto-invio di questa pagina non le riguarda.");
         showToast("⚠ Già in coda");
@@ -11865,11 +11928,13 @@ function App() {
       (sel.conSelezione ? "" : `\n\nNessuna selezione: sono tutte quelle del passo «Da cercare email».`) +
       (saltati.length ? `\n\nRestano fuori:\n${saltati.map(f => "   · " + f).join("\n")}` : "") +
       `\n\nL'agente interroga Dropcontact, poi Lemlist, poi Apollo, e si ferma al primo che risponde. Ogni ricerca consuma crediti.` +
-      `\n\nA ricerca finita l'auto-invio le manda a HubSpot + Lemlist: parte posta a nome tuo.`)) return;
+      (typeof MOTORE_ACCESO !== "undefined" && !MOTORE_ACCESO
+        ? `\n\nA ricerca finita non parte niente da solo: le mandi tu, a mano, con «⇪ Contatti a HubSpot + Lemlist».`
+        : `\n\nA ricerca finita l'auto-invio le manda a HubSpot + Lemlist: parte posta a nome tuo.`))) return;
     try {
       await scriviCodaEmail(sel.partono);
     } catch(e) {
-      pushLog("error", `✕ Cerca email: non sono riuscito a metterli in coda, la ricerca non è partita — ${e.message}`);
+      pushLog("error", `✕ Cerca email: non sono riuscito a metterli in coda, la ricerca non è partita — ${fraseScrittura(e.message)}`);
       showToast("✕ Errore: la ricerca non è partita");
       return;
     }
@@ -11955,6 +12020,8 @@ function App() {
         if (persa) {
           nonSiSa();
           pushLog("warn", "⬡ L'agente non conosce più questa ricerca (riavviato?): smetto di seguirla e l'auto-invio non parte. Chi non è stato cercato resta in «In ricerca»: premi «Riprendi la ricerca».");
+          // 23/12/2026: senza rilettura «Riprendi» mostrava il numero di prima. `dubbia` è già su (riga sopra): la lettura NON fa partire l'auto-invio.
+          fetchContattiRun();
           return;
         }
         if (u.errore_fatale || u.fase !== "completato") nonSiSa();
@@ -12253,7 +12320,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <div style={{fontSize:22,fontWeight:800,letterSpacing:"-0.5px",color:"#f5f0eb"}}>Grizzly<span style={{color:"#e05a2b"}}>4</span></div>
+            <div style={{fontSize:22,fontWeight:800,letterSpacing:"-0.5px",color:"#f5f0eb"}}>Grizzly</div>
             <div style={{fontSize:12,color:"rgba(255,255,255,0.35)",marginTop:4}}>Accedi al tuo account</div>
           </div>
           {/* Login form */}
@@ -12406,7 +12473,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.10</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.11</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -13781,7 +13848,7 @@ function App() {
                             <>
                               <button onClick={soloSulleMie(contattiSelScelte, contattiSelected, cercaEmailAUnTempo)} disabled={!nCerca}
                                 title={nCerca
-                                  ? "Scrive la coda e avvia la ricerca sull'agente: Dropcontact, poi Lemlist, poi Apollo. Consuma crediti, e a ricerca finita l'auto-invio manda le persone a HubSpot + Lemlist: parte posta a nome tuo. Con una selezione cerca solo i selezionati di questo passo; i ⚠ restano sempre fuori."
+                                  ? "Scrive la coda e avvia la ricerca sull'agente: Dropcontact, poi Lemlist, poi Apollo. Consuma crediti, " + (MOTORE_ACCESO ? "e a ricerca finita l'auto-invio manda le persone a HubSpot + Lemlist: parte posta a nome tuo." : "e a ricerca finita le mandi tu, a mano.") + " Con una selezione cerca solo i selezionati di questo passo; i ⚠ restano sempre fuori."
                                   : (sel.conSelezione ? "Nessuno dei selezionati è in «Da cercare email»." : "Nessuno da cercare: il passo è vuoto.")}
                                 style={{...BTN.base, ...(nCerca ? BTN.verde : BTN.spento), cursor:nCerca?"pointer":"not-allowed"}}>
                                 ✉ Cerca email ({nCerca})
