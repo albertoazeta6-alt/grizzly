@@ -492,6 +492,28 @@ async function leggiNomiIncerti(url, headers, fetchFn = fetch, BATCH = 1000) {
   } catch { return null; }
 }
 // ── NOME INCERTO: FINE ───────────────────────────────────────────────────────
+
+// ── RUOLO A MANO: INIZIO ─────────────────────────────────────────────────────
+// PERCHE' (Alberto, 23/12/2026): nella scheda Persone il ruolo era solo testo e
+// non c'era un posto dove correggerlo. Casi veri del giorno: 9263 Andrea Donetti
+// (LOGICA INGEGNERIA) e 9264 Fulvio Coniglio (ENERGY CLIET SERVICE), stato
+// `trovato`, ruolo null. Il ruolo arriva a HubSpot/Lemlist perche' `avviaLemlist`
+// lo rilegge dal server al lancio.
+// Gli inviati no: per loro la verita' e' HubSpot, cambiarlo solo qui farebbe
+// divergere i due. I generici no: hanno «Indirizzo aziendale», non sono persone.
+const ruoloModificabile = (c) => c?.tipo === "persona" && c?.stato !== "inviato";
+// Vuoto → null, come i contatti a cui il ruolo non e' mai stato dato.
+const pulisciRuolo = (t) => String(t == null ? "" : t).replace(/\s+/g, " ").trim() || null;
+const ruoloCambiato = (c, bozza) => bozza !== undefined && pulisciRuolo(bozza) !== pulisciRuolo(c?.ruolo);
+// La tabella in memoria puo' essere vecchia (inviato o lanciato nel frattempo):
+// la decisione la prende il server, con le condizioni dentro la PATCH.
+// `INVIO_RECENTE_MS` e' definita piu' sotto: si legge alla chiamata.
+const percorsoSalvaRuolo = (id, adesso) =>
+  `contacts?id=eq.${id}&tipo=eq.persona&stato=neq.inviato&or=(invio_lanciato_il.is.null,invio_lanciato_il.lt.${new Date(adesso - INVIO_RECENTE_MS).toISOString()})&select=id,ruolo`;
+// TRE ESITI, non due: «errore» = non so se ha scritto, «non_salvato» = il server
+// non ha trovato una riga che si potesse scrivere.
+const esitoSalvaRuolo = (ok, righe) => !ok || !Array.isArray(righe) ? "errore" : righe.length ? "salvato" : "non_salvato";
+// ── RUOLO A MANO: FINE ───────────────────────────────────────────────────────
 // ── LINK SITO: INIZIO ────────────────────────────────────────────────────────
 // Il sito si salva SENZA www (normalizeSitoWeb: il dato resta normalizzato), ma
 // il link cliccabile deve averlo: 15/12/2026, Alberto, schermata Ricerca
@@ -737,7 +759,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.9";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.10";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -5140,6 +5162,8 @@ function App() {
     return fa();
   };
   const [contattiSettoreEdit, setContattiSettoreEdit] = useState({});
+  const [contattiRuoloEdit, setContattiRuoloEdit] = useState({});
+  const salvaRuoloInCorsoRef = React.useRef(new Set());   // un salvataggio alla volta per persona
   // (v7.2: qui c'era `contattiStatoFilter`, i chip di stato; ora si filtra per passo, vedi `passoFiltro`)
   const [dipLastCount, setDipLastCount]   = useState(null);  // n righe totali foglio dipendenti
   const [dipLastChange, setDipLastChange] = useState(null);  // timestamp ultimo cambio
@@ -12005,6 +12029,40 @@ function App() {
     }
   };
 
+  // Ruolo corretto a mano dalla scheda Persone (regole nel blocco RUOLO A MANO).
+  // Si scrive SOLO `ruolo`: `ruolo_descrizione` e' cio' che dice il profilo (ci
+  // legge `datoreDichiarato`) e nessun timbro, nessuno ha verificato altro.
+  const salvaRuoloContatto = async (ct) => {
+    const bozza = contattiRuoloEdit[ct.id];
+    if (!ruoloCambiato(ct, bozza) || salvaRuoloInCorsoRef.current.has(ct.id)) return;
+    const {url:sbUrl, key:sbKey} = getSbCreds();
+    if (!sbUrl || !sbKey) return;
+    salvaRuoloInCorsoRef.current.add(ct.id);
+    let ok = false, righe = null, motivo = "";
+    try {
+      const r = await fetch(`${sbUrl}/rest/v1/${percorsoSalvaRuolo(ct.id, Date.now())}`, {
+        method:"PATCH",
+        headers:{apikey:sbKey, Authorization:`Bearer ${sbBearer()}`, "Content-Type":"application/json", Prefer:"return=representation"},
+        body: JSON.stringify({ruolo: pulisciRuolo(bozza)})});
+      ok = r.ok;
+      const risposta = await r.json().catch(() => null);
+      if (ok) { righe = risposta; motivo = "risposta illeggibile"; }
+      else motivo = risposta?.message || risposta?.hint || `errore ${r.status}`;
+    } catch(e) { ok = false; motivo = e?.message || "rete"; }
+    finally { salvaRuoloInCorsoRef.current.delete(ct.id); }
+    const esito = esitoSalvaRuolo(ok, righe);
+    if (esito === "errore") { showToast("Ruolo NON salvato: " + motivo, C.red); return; }
+    if (esito === "non_salvato") {
+      showToast("Ruolo NON salvato: la persona risulta già inviata, in invio o non più in archivio. Fai ↻ Aggiorna; se è inviata il ruolo si corregge su HubSpot.", C.yellow);
+      return;
+    }
+    // Il valore TORNATO dal server, non quello scritto nella casella.
+    setContattiRun(p=>({...p, rows:p.rows.map(r=>r.id===ct.id?{...r,ruolo:righe[0].ruolo}:r)}));
+    // Se intanto si e' scritto altro, quella bozza resta.
+    setContattiRuoloEdit(p=>{ if (p[ct.id] !== bozza) return p; const n={...p}; delete n[ct.id]; return n; });
+    showToast("Ruolo aggiornato");
+  };
+
   // Normalizza URL sito: rimuove protocollo, www, e path (/it/, /en/, ecc.)
   const normalizeSitoWeb = (url) => {
     if (!url) return url;
@@ -12348,7 +12406,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.9</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.10</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -13904,7 +13962,22 @@ function App() {
                                                 )}
                                               </div>
                                             </td>
-                                            <td style={{padding:"5px 8px",color:C.muted,maxWidth:120,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{ct.ruolo||"—"}</td>
+                                            {ruoloModificabile(ct) ? (()=>{
+                                              // Ruolo correggibile da qui. Uscendo senza salvare la bozza resta in viola:
+                                              // non si salva da sola. I clic e i tasti non arrivano alla riga.
+                                              const bozza = contattiRuoloEdit[ct.id];
+                                              const dirty = ruoloCambiato(ct, bozza);
+                                              const annulla = () => setContattiRuoloEdit(p=>{const n={...p};delete n[ct.id];return n;});
+                                              return <td style={{padding:"4px 6px",maxWidth:120,whiteSpace:"nowrap"}} onClick={e=>e.stopPropagation()} onMouseDown={e=>e.stopPropagation()}>
+                                                <div style={{display:"flex",gap:4,alignItems:"center",minWidth:90}}>
+                                                  <input value={bozza??ct.ruolo??""} size={1} placeholder="— ruolo —" title="Scrivi il ruolo: Invio salva, Esc annulla"
+                                                    onChange={e=>{const v=e.target.value;setContattiRuoloEdit(p=>({...p,[ct.id]:v}));}}
+                                                    onKeyDown={e=>{ e.stopPropagation(); if (e.key==="Enter" && !e.nativeEvent.isComposing) salvaRuoloContatto(ct); else if (e.key==="Escape") annulla(); }}
+                                                    style={{flex:1,minWidth:0,fontSize:9,background:C.bg,color:dirty?"#a78bfa":C.muted,border:`1px solid ${dirty?C.borderHi:C.border}`,borderRadius:3,padding:"2px 4px"}}/>
+                                                  {dirty&&<button onClick={()=>salvaRuoloContatto(ct)} style={{fontSize:9,fontWeight:700,color:"#fff",background:"#059669",border:"none",borderRadius:3,padding:"2px 6px",cursor:"pointer"}}>✓</button>}
+                                                </div>
+                                              </td>;
+                                            })() : <td style={{padding:"5px 8px",color:C.muted,maxWidth:120,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{ct.ruolo||"—"}</td>}
                                             {/* Il segno si mette accanto all'AZIENDA, non al nome della
                                                 persona: il sospetto non e' «questa persona non esiste», e'
                                                 «questa persona non lavora qui». Chi guarda deve vedere
