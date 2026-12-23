@@ -734,7 +734,7 @@ async function saveSetting(chiave, valore) {
 // TRE ESITI, NON DUE: `alComando` e' true, false o null. `null` = non ho potuto
 // controllare (lettura fallita, valore illeggibile): vale come NON al comando,
 // perche' un automatismo saltato per un minuto costa niente, un invio doppio si.
-const VERSIONE_GRIZZLY = "9.6";   // uguale al numero nel banner: lo verifica test_lucchetto.js
+const VERSIONE_GRIZZLY = "9.7";   // uguale al numero nel banner: lo verifica test_lucchetto.js
 const LUCCHETTO_CHIAVE = "pagina_al_comando";
 const LUCCHETTO_SCADE_MS = 3 * 60 * 1000;   // oltre, la pagina che lo teneva e' considerata chiusa
 
@@ -1342,6 +1342,23 @@ const filtroDiChi = (righe, ambito, idUtente, proprietarioDi = r => r.assegnata_
   ambito === "tutte" ? (righe || []) : (righe || []).filter(r => !!idUtente && proprietarioDi(r) === idUtente);
 
 const nomeUguale = n => String(n || "").toLowerCase().replace(/\s+/g, " ").trim();
+// 23/12/2026 (fase 4b): LAVORARE IN CONTEMPORANEA. Su cosa agiscono i pulsanti e cosa contano i passi: l'admin cio' che sta guardando, chiunque altro
+// SOLO le sue, anche con «Tutte» acceso. Profilo non letto = operatore senza id = niente. L'agente scrive con la chiave di servizio: non ci sono altre guardie.
+const ambitoLavoro = (ambito, mio) => mio?.stato === "attivo" && mio.ruolo === "admin" ? ambito : "mie";
+const righeLavorabili = (righe, ambito, mio, idUtente, proprietarioDi) =>
+  mio?.stato === "attivo" ? filtroDiChi(righe, ambitoLavoro(ambito, mio), idUtente, proprietarioDi) : [];
+// La selezione che i pulsanti lavorano: per l'admin e' quella (stesso Set), per gli altri restano solo le proprie.
+const selezioneLavorabile = (scelte, mio, idUtente, proprietarioDiId) =>
+  mio?.stato === "attivo" && mio.ruolo === "admin" ? scelte
+    : new Set([...scelte].filter(id => mio?.stato === "attivo" && !!idUtente && proprietarioDiId(id) === idUtente));
+const fraseAltrui = (n, cosa) => n > 0 ? `${n} ${cosa} non ${n === 1 ? "è tua: resta fuori" : "sono tue: restano fuori"}.` : "";
+// Il «no» dell'agente (403 non_tuoi, 400 id_non_validi, 503): non e' un guasto, si racconta col suo motivo. null = non e' uno di questi.
+const fraseRifiuto = (status, corpo) =>
+  status === 403 && corpo?.esito === "non_tuoi" ? `l'agente non lavora aziende non tue (${corpo.motivo || "senza motivo"}${corpo.ids?.length ? `; id ${corpo.ids.slice(0, 6).join(", ")}` : ""})`
+    : status === 400 && corpo?.esito === "id_non_validi" ? `l'agente non accetta questi id: ${corpo.motivo || "senza motivo"}`
+    : status === 503 && corpo?.motivo ? `l'agente non può controllare adesso: ${corpo.motivo}` : null;
+// `davanti` puo' essere 0 anche in coda (l'agente lavora per un'altra pagina): «0 prima di te» sarebbe una frase senza senso.
+const fraseCoda = davanti => davanti > 0 ? `in coda: ${davanti} prima di te` : "in coda: l'agente è occupato con un altro lavoro";
 // Le righe del file GIA' presenti, ognuna in un gruppo solo: esclusa > tua > di un collega > di nessuno. COSA e' doppio lo decide il chiamante
 // (`chiavi` = solo le righe gia' trovate doppie); qui si dice solo di chi sono.
 const gruppiDoppioni = (chiavi, archivio, idUtente, norm) => {
@@ -4353,7 +4370,7 @@ function App() {
   // legge `contattiRun`, che nasce centinaia di righe piu' sotto. Sta subito
   // dopo quella dichiarazione — vedi «specchio di contattiRun».
   const contattiRowsRef = React.useRef([]);
-  const [importSelected, setImportSelected] = useState(new Set());
+  const [importSelScelte, setImportSelected] = useState(new Set());   // le spunte a schermo; i pulsanti lavorano `importSelected`, piu' sotto
   const [importStatoFilter, setImportStatoFilter] = useState(new Set()); // filtro Aziende — vuoto = mostra tutto. Dalla v7.3 contiene gli id dei CINQUE GRUPPI (GRUPPI_STATO_AZIENDA), non i 15 stati: chi lo azzera con `new Set()` (Pronte, Da elenco, vaiPronte…) funziona come prima
   const [importSearch, setImportSearch] = useState(""); // ricerca libera in Ricerca Aziende
   // Due cose distinte, prima governate da un unico pulsante:
@@ -4770,7 +4787,29 @@ function App() {
   const [contattiSoloAperti, setContattiSoloAperti] = useState(true);
   const contattiSoloApertiRef = React.useRef(true);
   const [contattiSort, setContattiSort] = useState({key:"azienda", dir:"asc"});
-  const [contattiSelected, setContattiSelected] = useState(new Set());
+  const [contattiSelScelte, setContattiSelected] = useState(new Set());   // le spunte a schermo
+  // 23/12/2026: da qui in giu' «selected» = su cosa si LAVORA (vedi `selezioneLavorabile`); le spunte a schermo restano le `...Scelte`.
+  const importSelected = React.useMemo(() => selezioneLavorabile(importSelScelte, mioProfilo, idUtente, id => aziendeInMemoria.get(id)?.assegnata_a),
+    [importSelScelte, mioProfilo?.stato, mioProfilo?.ruolo, idUtente, aziendeInMemoria]);
+  const contattiSelected = React.useMemo(() => {
+    const perId = new Map(contattiRun.rows.map(r => [r.id, r]));
+    return selezioneLavorabile(contattiSelScelte, mioProfilo, idUtente, id => perId.has(id) ? proprietarioContatto(perId.get(id)) : undefined);
+  }, [contattiSelScelte, contattiRun.rows, mioProfilo?.stato, mioProfilo?.ruolo, idUtente, aziendeInMemoria]);
+  const chiSonoLetto = mioProfilo?.stato === "attivo";   // senza, i conteggi dicono «—», non «0»
+  const righeAzLav = righeLavorabili(importDati.rows, ambito, mioProfilo, idUtente);
+  const righeCtLav = righeLavorabili(contattiRun.rows, ambito, mioProfilo, idUtente, proprietarioContatto);
+  // Per «manda tutti i pronti», che legge dal server: undefined = nessun filtro (admin su «Tutte»), null = non so chi sono (non parte niente).
+  const soloDi = ambitoLavoro(ambito, mioProfilo) === "tutte" ? undefined : (chiSonoLetto ? idUtente : null);
+  const notaAltruiRef = React.useRef("");
+  notaAltruiRef.current = tab === "aziende" ? fraseAltrui(importSelScelte.size - importSelected.size, "selezionate")
+    : tab === "persone" ? fraseAltrui(contattiSelScelte.size - contattiSelected.size, "selezionate") : "";
+  // Selezione tutta di altri = per chi lavora e' vuota, che per questi pulsanti vorrebbe dire «tutte le mie»: ci si ferma. `chiedi`: il pulsante non ha una conferma sua.
+  const soloSulleMie = (scelte, mie, fa, chiedi = false) => async () => {
+    const fuori = scelte.size - mie.size;
+    if (fuori && !mie.size) { showToast("⚠ Nessuna delle selezionate è tua: non faccio niente"); return; }
+    if (fuori && chiedi && !await customConfirm(`Lavoro solo sulle tue (${mie.size}).`)) return;
+    return fa();
+  };
   const [contattiSettoreEdit, setContattiSettoreEdit] = useState({});
   // (v7.2: qui c'era `contattiStatoFilter`, i chip di stato; ora si filtra per passo, vedi `passoFiltro`)
   const [dipLastCount, setDipLastCount]   = useState(null);  // n righe totali foglio dipendenti
@@ -5270,9 +5309,12 @@ function App() {
     const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
     if (!base) { pushLog("warn", `${az.nome}: contatto Info non creato ora (agente non trovato) — lo trovi nel referto, voce 5`); return; }
     try {
-      const r = await chiamaAgente(base, "/email-azienda/avvia", {companyIds:[az.id]});
+      const r = await chiamaAgente(base, "/email-azienda/avvia", {companyIds:[az.id], coda: true});
+      const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+      if (no) { pushLog("warn", `${az.nome}: contatto Info non creato — ${no}`); return; }
       const d = r.ok ? await r.json().catch(() => ({})) : {status:`HTTP ${r.status}`};
       if (d.status === "avviato") pushLog("ok", `${az.nome}: contatto Info in creazione — compare in Persone come «Email trovata»`);
+      else if (d.status === "in_coda" || d.status === "gia_in_coda") pushLog("ok", `${az.nome}: contatto Info in coda sull'agente`);
       else if (d.status === "già_in_corso") pushLog("warn", `${az.nome}: l'agente è occupato, contatto Info non creato ora — lo trovi nel referto, voce 5`);
       else pushLog("warn", `${az.nome}: contatto Info non creato (${d.status}) — lo trovi nel referto, voce 5`);
     } catch (e) {
@@ -7347,7 +7389,11 @@ function App() {
     //
     // L'unica fonte che sa se la ricerca e' finita e' /email-persona/stato.
     // La prova e' in grizzly/test_autoinvio_email.js, che rigioca quel log.
-    if (ricercaEmailInCorsoRef.current) return;
+    // 23/12/2026 (fase 4b): `dubbia` = la ricerca e' finita in modo incerto (persa, errore, agente muto): il giro silenzioso non deve mandare posta dopo.
+    if (ricercaEmailInCorsoRef.current || ricercaEmailInCorsoRef.dubbia) return;
+    // Manda la pagina che ha CERCATO (il lotto sta solo nella sua memoria), senza chiedere il comando. Col motore spento (pagina di prova) resta
+    // il cancello di sempre, che qui non passa mai.
+    const puoInviare = () => (typeof MOTORE_ACCESO !== "undefined" && MOTORE_ACCESO) || alComandoPer("Auto-invio a HubSpot + Lemlist");
     // 22/12/2026 (Alberto): con un lotto noto, per DECIDERE (e per riarmare la guardia) contano solo le persone della ricerca appena lanciata.
     // Alle 12:23, 8 contatti in coda senza nessuna ricerca hanno trattenuto l'invio di 14 gia' conclusi, senza un avviso. Lotto ignoto: come prima.
     // CHI parte non cambia: il lotto, meno gli oltre-lead. `tuttiPronti` serve solo al conto «altri N pronti ma non di questa ricerca».
@@ -7368,7 +7414,7 @@ function App() {
     if (lemlistAutoFiredRef.current) return;
     // Ricerca finita ma qualcuno DEL lotto e' ancora in coda: l'invio aspetta, e lo dice una volta sola per lotto. Parla solo la pagina al comando.
     if (lottoNoto && inCoda > 0) {
-      if (lottoInCodaAvvisatoRef.current !== lottoNoto && alComandoPer("Auto-invio a HubSpot + Lemlist")) {
+      if (lottoInCodaAvvisatoRef.current !== lottoNoto && puoInviare()) {
         lottoInCodaAvvisatoRef.current = lottoNoto;
         pushLog("warn", `⬡ ${inCoda} della ricerca ${inCoda===1?"è ancora":"sono ancora"} in coda: l'invio aspetta. Rilancia la ricerca o manda gli altri a mano.`);
       }
@@ -7377,7 +7423,7 @@ function App() {
     // 22/12/2026: nessuno del lotto pronto ne' in coda, ma in archivio altri pronti: la 8.12 lo diceva. Il segno sta sull'array del lotto (nuovo a
     // ogni ricerca), quindi una volta per lotto. Qui si avvisa soltanto.
     if (lottoNoto && pronti === 0 && tuttiPronti > 0) {
-      if (!lottoNoto.senzaProntiDetto && alComandoPer("Auto-invio a HubSpot + Lemlist")) {
+      if (!lottoNoto.senzaProntiDetto && puoInviare()) {
         lottoNoto.senzaProntiDetto = true;
         pushLog("warn", "⬡ Ricerca conclusa: nessuno dei contatti cercati e' pronto per l'invio.");
       }
@@ -7388,7 +7434,7 @@ function App() {
       // due pagine aperte partirebbe due volte. Si controlla PRIMA di ogni altro
       // messaggio, cosi' una pagina che non e' al comando tace; riparte da sola
       // al giro dopo se prende il comando (la guardia non e' ancora stata alzata).
-      if (!alComandoPer("Auto-invio a HubSpot + Lemlist")) return;
+      if (!puoInviare()) return;
       // v5.25 — l'auto-invio riguarda SOLO i contatti del lotto appena cercato.
       // Prima chiamava avviaLemlist() senza argomenti, che rastrellava tutti
       // gli idonei del database: il 15/10 su 6 contatti cercati ne sono partiti
@@ -8801,7 +8847,8 @@ function App() {
   };
 
   // v7.10: `opzioni.verde` = il pulsante «Ok» verde (parte qualcosa fuori e si paga), solo dove lo si chiede; il default resta rosso. Oggi: conferma di «Carica lista».
-  const customConfirm = (msg, opzioni) => new Promise(resolve => setConfirmModal({msg, resolve, verde: !!(opzioni && opzioni.verde)}));
+  const customConfirm = (msg, opzioni) => new Promise(resolve => setConfirmModal({msg: notaAltruiRef.current ? `${msg}\n\n${notaAltruiRef.current}` : msg,
+    resolve, verde: !!(opzioni && opzioni.verde)}));
   // Più di due risposte: quando la scelta giusta non e' «sì o no» ma «questi
   // sì, quelli no, quegli altri in un altro modo», ridurla a due costringe a
   // rinunciare a tutto o a ingoiare tutto.
@@ -9408,14 +9455,17 @@ function App() {
     const ids = [...importSelected];
     const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
     if (!base) { showToast("⚠ URL Agente Azure non configurato"); return; }
+    if (emailPollRef.current && emailPollRef.richiesta != null) { showToast("⚠ C'è già una ricerca info di questa pagina: aspetta che finisca"); return; }
     if (!await customConfirm(`Cercare l'indirizzo email per ${ids.length} aziend${ids.length===1?"a":"e"}?\n\nL'agente legge il sito e le pagine contatti. Le aziende senza sito verranno saltate.`)) return;
 
     try {
-      const r = await chiamaAgente(base, "/email-azienda/avvia", {companyIds: ids});
+      const r = await chiamaAgente(base, "/email-azienda/avvia", {companyIds: ids, coda: true});
       // Senza questo controllo un 404 (agente non aggiornato) verrebbe raccontato
       // come avvio riuscito: la risposta e' un JSON valido, semplicemente non e'
       // quello che ci aspettiamo. Un errore HTTP va detto, non dedotto.
       if (!r.ok) {
+        const no = [400, 403, 503].includes(r.status) ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+        if (no) { pushLog("warn", `⬡ Ricerca email non avviata: ${no}`); showToast("⚠ Ricerca email non avviata (vedi il log)"); return; }
         const dettaglio = r.status === 404
           ? "l'agente Azure non ha l'endpoint /email-azienda — va aggiornato"
           : `l'agente ha risposto ${r.status}`;
@@ -9425,16 +9475,21 @@ function App() {
       }
       const data = await r.json().catch(() => ({}));
       if (data.status === "già_in_corso") { showToast("⚠ Ricerca email già in esecuzione"); return; }
-      if (data.status !== "avviato") {
+      if (data.status === "gia_in_coda") { showToast("⚠ Già in coda"); pushLog("warn", "⬡ Sono già tutte in coda per un'altra richiesta: non ne parte una nuova."); return; }
+      const richiesta = data.richiesta ?? null, inCoda = data.status === "in_coda";
+      if (!(data.status === "avviato" || (inCoda && richiesta !== null))) {
         pushLog("error", `✕ Risposta inattesa dall'agente: ${JSON.stringify(data).slice(0,120)}`);
         showToast("✕ Risposta inattesa dall'agente");
         return;
       }
-      pushLog("ok", `▶ Ricerca info avviata su ${ids.length} aziend${ids.length===1?"a":"e"}`);
-      segnaAttivita("info", `✉ Ricerca info: avviata su ${ids.length} aziend${ids.length===1?"a":"e"}`);
-      showToast(`✓ Ricerca info avviata (${ids.length})`);
+      const doppie = Number(data.gia_in_coda) || 0, nuove = ids.length - doppie, quante = `${nuove} aziend${nuove===1?"a":"e"}`;
+      pushLog("ok", `▶ Ricerca info ${inCoda ? "messa in coda" : "avviata"} su ${quante}${doppie ? ` — ${doppie} erano già in coda` : ""}`);
+      if (inCoda) pushLog("info", `⏳ Ricerca info ${fraseCoda(data.davanti)}`);
+      segnaAttivita("info", `✉ Ricerca info: ${inCoda ? fraseCoda(data.davanti) : `avviata su ${quante}`}`);
+      showToast(`✓ Ricerca info ${inCoda ? "in coda" : "avviata"} (${nuove})`);
       setImportSelected(new Set());
       avviaPollingEmailAziendali(base);
+      emailPollRef.richiesta = richiesta;   // dopo: il sondaggio la azzera, e il primo giro e' fra 5 secondi
     } catch(e) { showToast("✕ Errore avvio ricerca email: " + e.message); }
   }, [importSelected, sbSettings, customConfirm, pushLog, showToast]);
 
@@ -9443,12 +9498,25 @@ function App() {
   const emailPollRef = React.useRef(null);
   const avviaPollingEmailAziendali = useCallback((base) => {
     if (emailPollRef.current) clearInterval(emailPollRef.current);
+    emailPollRef.richiesta = null;   // chi segue una richiesta sua la scrive subito dopo
     emailPollRef.current = setInterval(async () => {
       try {
-        const r = await chiamaAgente(base, "/email-azienda/stato");
+        const richiesta = emailPollRef.richiesta ?? null;
+        const r = await (richiesta === null ? chiamaAgente(base, "/email-azienda/stato")
+          : chiamaAgente(base, `/email-azienda/stato?richiesta=${encodeURIComponent(richiesta)}`));
         if (!r.ok) return;
         const sj = await r.json();
         const u = sj?.ultimo_run || {};
+        if (richiesta !== null && (sj?.richiesta_sconosciuta || String(sj?.richiesta) !== String(richiesta))) {
+          clearInterval(emailPollRef.current); emailPollRef.current = null;
+          chiudiAttivita("info");
+          pushLog("warn", "⬡ L'agente non conosce più questa ricerca info (riavviato?): smetto di seguirla. Rilanciala sulle aziende rimaste senza Info.");
+          return;
+        }
+        if (sj.in_coda) {
+          segnaAttivita("info", `✉ Ricerca info: ${fraseCoda(sj.davanti)}`);
+          return;
+        }
         if (sj.in_corso) {
           // Tutti gli esiti, nessuno escluso. Ogni volta che l'agente impara a
           // distinguere un caso nuovo (un sito muto, un indirizzo scartato dal
@@ -9460,7 +9528,7 @@ function App() {
           const fatte = (u.trovate||0)+(u.presunte||0)+(u.senza_indirizzo||0)+(u.senza_sito||0)
                       +(u.non_raggiungibili||0)+(u.gia_presenti||0)
                       +(u.scartate_dal_filtro||0)+(u.indirizzo_condiviso||0)
-                      +(u.sito_dirottato||0)+(u.errori||0);
+                      +(u.sito_dirottato||0)+(u.errori||0)+(u.non_lavorate||0);
           // `dominio_diverso` NON entra nella somma: quei contatti sono gia'
           // contati in `trovate`. E' un'etichetta, non un esito.
           pushLog("info", `⟳ Ricerca email: ${fatte}/${u.totale||"?"}${u.nome_corrente?` · ${u.nome_corrente}`:""}`);
@@ -9473,6 +9541,7 @@ function App() {
           pushLog("error", `✕ Ricerca email interrotta: ${u.errore_fatale||"errore agente"}`);
           return;
         }
+        if (richiesta !== null && u.fase !== "completato") pushLog("warn", `⬡ Ricerca info non completata (${u.fase || "esito ignoto"}).`);
         if (u.fase === "completato") {
           // `da_email_generica` e' un sottoinsieme di `trovate`, non un addendo:
           // sono contatti nati da un indirizzo gia' in archivio, senza toccare
@@ -9494,6 +9563,7 @@ function App() {
           // Il dominio in anagrafica non appartiene più a quell'azienda.
           if (u.sito_dirottato)      scarti.push(`${u.sito_dirottato} domini che rispondono con il sito di un altro`);
           if (u.errori)            scarti.push(`${u.errori} errori`);
+          if (u.non_lavorate > 0)  scarti.push(`${u.non_lavorate} chieste ma non restituite dalla lettura`);
           if (scarti.length) pushLog("warn", `⬡ Senza risultato: ${scarti.join(" · ")}`);
           // ── I CASI DA GUARDARE, UNO PER UNO — chiesto da Alberto il 5/11/2026
           //
@@ -9563,7 +9633,10 @@ function App() {
     const ids = cand.filter(a => vivo.get(a.id) === false).map(a => a.id);
     if (!ids.length) { if (!vivo.accessoRifiutato) pushLog("info", `✉ Info dopo ${motivo}: nessuna nuova (0)${cand.length ? ` — ${cand.length} da guardare ma HubSpot ha già contatti (non ci si va) o non l'ho potuto leggere (quelle restano nel referto, voce 5)` : ""}`); return; }
     try {
-      const r = await chiamaAgente(base, "/email-azienda/avvia", {companyIds: ids});
+      // 23/12/2026: `motore` = l'Info del motore, che lavora per tutti. Il tasto del referto e' il clic di una persona: vale «solo le tue».
+      const r = await chiamaAgente(base, "/email-azienda/avvia", motivo === "referto" ? {companyIds: ids} : {companyIds: ids, motore: true});
+      const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+      if (no) { pushLog("warn", `⚠ Info dopo ${motivo}: ${no} — restano nel referto (voce 5)`); return; }
       const data = r.ok ? await r.json().catch(() => ({})) : {status:`HTTP ${r.status}`};
       if (data.status !== "avviato") {
         const perche = data.status === "già_in_corso" ? "la ricerca info è già in corso" : `l'agente ha risposto ${data.status}`;
@@ -9640,6 +9713,8 @@ function App() {
       const r = await chiamaAgente(base, "/classifica/avvia", {openai_model: sbSettings["openai_model"]||"gpt-4o-mini",
                               companyIds: ids, soloIcebreaker: true});
       if (!r.ok) {
+        const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+        if (no) { pushLog("warn", `⬡ ✍ Icebreaker non avviato: ${no}`); showToast("⚠ Non avviato (vedi il log)"); return; }
         const d = r.status === 404 ? "endpoint non trovato sull'agente" : `l'agente ha risposto ${r.status}`;
         pushLog("error", `✕ ✍ Icebreaker non avviato: ${d}`); showToast(`✕ ${d}`); return;
       }
@@ -9713,6 +9788,8 @@ function App() {
       // Un errore HTTP va riconosciuto: la risposta resta un JSON valido, ma
       // non contiene lo status atteso e senza controllo passerebbe per successo.
       if (!r.ok) {
+        const no = r.status === 403 || r.status === 503 ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+        if (no) { pushLog("warn", `⬡ Classificatore non avviato: ${no}`); showToast("⚠ Non avviato (vedi il log)"); return; }
         const dettaglio = r.status === 404 ? "endpoint non trovato sull'agente" : `l'agente ha risposto ${r.status}`;
         pushLog("error", `✕ Classificatore non avviato: ${dettaglio}`);
         showToast(`✕ ${dettaglio}`); return;
@@ -9907,7 +9984,7 @@ function App() {
     }
     // v8.5 (21/12): senza selezione la base sono le CANDIDATE (le regole con HubSpot lasciato passare); le pronte vere si decidono dopo, rileggendo HubSpot.
     let righe = daSelezione ? importDati.rows.filter(r => importSelected.has(r.id))
-                            : importDati.rows.filter(r => candidataScraper(r) || candidataFacebook(r));
+                            : righeAzLav.filter(r => candidataScraper(r) || candidataFacebook(r));
     if (!righe.length) { showToast(daSelezione ? "⚠ Nessuna azienda da smistare" : "⚠ Nessuna azienda pronta nell'archivio"); return; }
     // Senza la mappa dei contatti nostri le due regole vedrebbero 0 ovunque e
     // smisterebbero aziende che hanno gia' gente nostra: non si smista.
@@ -10568,7 +10645,7 @@ function App() {
   const smontataRef = React.useRef(false);
   useEffect(() => { smontataRef.current = false; return () => { smontataRef.current = true; }; }, []);
   // ── SMONTAGGIO DEL MONITOR: FINE ──
-  const avviaLemlist = async (soloQuesti = null, {automatico = false} = {}) => {
+  const avviaLemlist = async (soloQuesti = null, {automatico = false, soloDi = undefined} = {}) => {
     if (!await webhookPronto("cercaEmail", "Carica Contatti Trovati")) { pushLog("error","✕ Invio annullato"); return; }
     // Fetcha i dettagli completi dei contatti selezionati da Supabase
     const {url:sbUrlF, key:sbKeyF} = getSbCreds();
@@ -10708,8 +10785,9 @@ function App() {
         //     «manda tutti» ignora una decisione presa;
         //   · i cinque in errore forse vanno rimandati, ma deve essere una
         //     scelta. Alberto, 26/10/2026: «li valutero' io».
-        const rows = await sbTutte(sbUrlF, {apikey:sbKeyF, Authorization:`Bearer ${sbBearer()}`},
-          `contacts?select=${CONTATTI_PRONTI_SELECT}&${CONTATTI_PRONTI}&order=id.asc`);
+        // 23/12/2026: `soloDi` (chi non e' admin su «Tutte») = solo le aziende proprie, filtrate sul server; null = non so chi sono, niente.
+        const rows = soloDi === null ? [] : await sbTutte(sbUrlF, {apikey:sbKeyF, Authorization:`Bearer ${sbBearer()}`},
+          `contacts?select=${CONTATTI_PRONTI_SELECT}&${CONTATTI_PRONTI}&order=id.asc` + (soloDi ? `&companies.assegnata_a=eq.${soloDi}` : ""));
         contactIds = rows.map(x=>x.id);
       } catch(e) {
         // 22/12/2026: «non ho letto» non e' «non ce n'e' nessuno».
@@ -10729,7 +10807,7 @@ function App() {
           showToast("⚠ Nessun contatto da inviare"); return;
         }
         const si = await customConfirm(
-          `Nessuna selezione: partono TUTTI i contatti pronti dell'archivio, ${s.manda.length}.\nParte posta a nome tuo.` +
+          `Nessuna selezione: partono TUTTI ${soloDi ? "i TUOI contatti pronti" : "i contatti pronti dell'archivio"}, ${s.manda.length}.\nParte posta a nome tuo.` +
           (fuori ? `\n\nRestano fuori: ${fuori}.` : ""), {verde:true});
         if (!si) { pushLog("warn", "⬡ Invio annullato"); return; }
         contactIds = s.manda;
@@ -11233,15 +11311,31 @@ function App() {
   //   ids    elenco di id da cercare, oppure null = tutta la coda `enrichment_richiesto` (comportamento di sempre senza selezione)
   //   quanti quanti contatti si dice di cercare (per i messaggi)
   // Torna {esito}: "avviato" · "gia_in_corso" · "errore" — chi chiama sa se la ricerca e' partita davvero, non solo se «e' andato tutto bene».
+  // 23/12/2026 (fase 4b): `coda:true` e id espliciti; si segue la PROPRIA richiesta. L'agente di prima ignora `coda` e risponde «avviato» senza
+  // `richiesta`: allora si segue lo stato generale. UNA ricerca per pagina alla volta: il lotto dell'auto-invio e' uno solo, due si mescolerebbero.
   const lanciaAgenteEmail = useCallback(async (ids, quanti) => {
     const base = (sbSettings["azure_agent_url"]||"").replace(/\/$/,"");
     if (!base) { showToast("⚠ URL Agente Azure non configurato"); return {esito:"errore"}; }
+    if (ricercaEmailInCorsoRef.current) {
+      showToast("⚠ C'è già una ricerca in corso da questa pagina: aspetta che finisca");
+      return {esito:"gia_in_corso"};
+    }
+    if (!ids?.length) { showToast("⚠ Nessun contatto in coda per la ricerca email"); return {esito:"errore"}; }   // con `[]` l'agente farebbe tutta la coda
+    // Alzata PRIMA del POST (un doppio clic non ne lancia due); resta alzata solo se si segue davvero qualcosa.
+    ricercaEmailInCorsoRef.current = true;
+    let seguita = false;
     try {
-      const r = await chiamaAgente(base, "/email-persona/avvia", ids ? {contactIds: ids} : {});
+      const r = await chiamaAgente(base, "/email-persona/avvia", {contactIds: ids, coda: true});
       // Un 404 qui significa agente non aggiornato. Senza questo controllo la
       // risposta sarebbe comunque un JSON valido e l'avvio verrebbe raccontato
       // come riuscito.
       if (!r.ok) {
+        const no = [400, 403, 503].includes(r.status) ? fraseRifiuto(r.status, await r.json().catch(() => null)) : null;
+        if (no) {
+          pushLog("warn", `⬡ Ricerca email non avviata: ${no}`);
+          showToast("⚠ Ricerca email non avviata (vedi il log)");
+          return {esito:"rifiutato"};
+        }
         const dettaglio = r.status === 404
           ? "l'agente Azure non ha l'endpoint /email-persona — va aggiornato e riavviato"
           : `l'agente ha risposto ${r.status}`;
@@ -11251,48 +11345,57 @@ function App() {
       }
       const data = await r.json().catch(() => ({}));
       if (data.status === "già_in_corso") { showToast("⚠ Ricerca email già in esecuzione"); return {esito:"gia_in_corso"}; }
-      if (data.status !== "avviato") {
+      if (data.status === "gia_in_coda") {
+        pushLog("warn", "⬡ Sono già tutte in coda per un'altra richiesta: non ne parte una nuova, e l'auto-invio di questa pagina non le riguarda.");
+        showToast("⚠ Già in coda");
+        return {esito:"gia_in_coda"};
+      }
+      const richiesta = data.richiesta ?? null, inCoda = data.status === "in_coda";
+      if (!(data.status === "avviato" || (inCoda && richiesta !== null))) {
         pushLog("error", `✕ Risposta inattesa dall'agente: ${JSON.stringify(data).slice(0,120)}`);
         showToast("✕ Risposta inattesa dall'agente");
         return {esito:"errore"};
       }
-      // v5.21 — alza la sicura PRIMA di loggare l'avvio. Da qui in poi
-      // l'auto-invio e' bloccato: la abbassa solo il polling, quando l'agente
-      // dichiara concluso il run.
-      ricercaEmailInCorsoRef.current = true;
+      // v5.21 — la sicura resta alzata: la abbassa solo il polling, quando l'agente dichiara concluso il run (il PROPRIO, se ha dato una richiesta).
+      seguita = true;
+      ricercaEmailInCorsoRef.dubbia = false;
       lemlistAutoFiredRef.current = false;
-      // Il lotto: gli id espliciti se c'era una selezione, altrimenti la coda
-      // `enrichment_richiesto` cosi' com'e' adesso — che e' esattamente cio'
-      // che l'agente andra' a lavorare.
-      lottoRicercaRef.current = ids
-        ? [...ids]
-        : contattiRun.rows.filter(r => r.stato === "enrichment_richiesto").map(r => r.id);
+      // Il lotto dell'auto-invio = solo gli id accettati. Con `gia_in_coda` > 0 alcuni sono di un'altra richiesta e non si sa quali: nel dubbio
+      // nessuno parte da solo (manda posta).
+      const doppie = Number(data.gia_in_coda) || 0;
+      lottoRicercaRef.current = doppie ? null : [...ids];
       // v5.47 — riarma l'avviso «non so su quali contatti». Senza questa riga
       // il messaggio verrebbe detto una volta sola per sempre: la cura al
       // rumore diventerebbe un silenzio, che e' peggio.
-      lottoIgnotoAvvisatoRef.current = false;
-      pushLog("ok", `▶ Ricerca email avviata su ${quanti} contatt${quanti===1?"o":"i"}`);
-      segnaAttivita("email", `🔎 Ricerca email: avviata su ${quanti} contatt${quanti===1?"o":"i"}`);
-      showToast(`✓ Ricerca email avviata (${quanti})`);
+      lottoIgnotoAvvisatoRef.current = doppie > 0;   // con `doppie` l'avviso e' quello qui sotto, non se ne aggiunge un secondo
+      if (doppie) pushLog("warn", `⬡ ${doppie} erano già in coda per un'altra richiesta e non so quali: l'auto-invio di questa ricerca non parte, invia a mano.`);
+      const nuove = quanti - doppie, persone = `${nuove} contatt${nuove===1?"o":"i"}`;
+      const stato = inCoda ? fraseCoda(data.davanti) : "avviata";
+      pushLog("ok", `▶ Ricerca email ${inCoda ? "messa in coda" : "avviata"} su ${persone}`);
+      if (inCoda) pushLog("info", `⏳ Ricerca email ${stato}`);
+      segnaAttivita("email", `🔎 Ricerca email: ${inCoda ? stato : `avviata su ${persone}`}`);
+      showToast(`✓ Ricerca email ${inCoda ? "in coda" : "avviata"} (${nuove})`);
       setContattiSelected(new Set());
-      avviaPollingEmailPersone(base);
+      avviaPollingEmailPersone(base, richiesta);
       return {esito:"avviato"};
     } catch(e) { showToast("✕ Errore avvio ricerca email: " + e.message); return {esito:"errore"}; }
+    finally { if (!seguita) ricercaEmailInCorsoRef.current = false; }
   }, [sbSettings, contattiRun, pushLog, showToast]);
 
   // `idEspliciti` (v7.2): «Riprendi la ricerca» passa gli id del passo «In ricerca» (i ⚠ in coda restano fuori, come per «Cerca email»);
   // senza argomenti il comportamento e' quello di sempre: i selezionati, oppure tutta la coda.
   const avviaRicercaEmailPersone = useCallback(async (idEspliciti = null) => {
-    const ids = Array.isArray(idEspliciti) ? idEspliciti : (contattiSelected.size > 0 ? [...contattiSelected] : null);
-    const inCoda = contattiRun.rows.filter(r => r.stato === "enrichment_richiesto").length;
-    const quanti = ids ? ids.length : inCoda;
+    // 23/12/2026: sempre id espliciti (all'agente non si dice piu' «tutta la coda», che e' di tutti).
+    const ids = Array.isArray(idEspliciti) ? idEspliciti : contattiSelected.size > 0 ? [...contattiSelected]
+      : righeCtLav.filter(r => r.stato === "enrichment_richiesto").map(r => r.id);
+    const quanti = ids.length;
     if (!quanti) { showToast("⚠ Nessun contatto in coda per la ricerca email"); return; }
     if (!await customConfirm(
       `Avviare la ricerca email su ${quanti} contatt${quanti===1?"o":"i"}?\n\n` +
       `L'agente interroga Dropcontact, poi Lemlist, poi Apollo, e si ferma al primo che risponde.\n` +
       `Ogni contatto puo' richiedere fino a un minuto, e ogni ricerca consuma crediti.`)) return;
     await lanciaAgenteEmail(ids, quanti);
-  }, [contattiSelected, contattiRun, customConfirm, showToast, lanciaAgenteEmail]);
+  }, [contattiSelected, contattiRun, customConfirm, showToast, lanciaAgenteEmail, ambito, mioProfilo, idUtente]);
 
   // ── «✉ CERCA EMAIL (N)» — a un tempo (v7.2, 17/12/2026) ────────────────────
   // Alberto, nel grilling del 17/12: «Cerca email» a un tempo («non ho problemi di costi»), e salta le persone col ⚠ finche' non sono timbrate
@@ -11309,7 +11412,10 @@ function App() {
   // IL PREZZO, DETTO PRIMA: consuma crediti (Dropcontact -> Lemlist -> Apollo) e, a ricerca finita, l'AUTO-INVIO li manda a HubSpot + Lemlist
   // (dal v5.25, senza interruttore): parte posta a nome di Alberto. Una conferma sola, ma che non nasconde nessuna delle due cose.
   const cercaEmailAUnTempo = async () => {
-    const sel = selezioneCercaEmail(contattiRun.rows, contattiSelected, passoDi);
+    if (ricercaEmailInCorsoRef.current) {   // prima della scrittura: la seconda non deve lasciare persone «In ricerca» che nessuno lavora
+      showToast("⚠ C'è già una ricerca in corso da questa pagina: aspetta che finisca"); return;
+    }
+    const sel = selezioneCercaEmail(contattiSelected.size ? contattiRun.rows : righeCtLav, contattiSelected, passoDi);
     const n = sel.partono.length;
     const saltati = frasiSaltati(sel.saltati);
     if (!n) {
@@ -11336,6 +11442,7 @@ function App() {
     setContattiRun(p=>({...p, rows:p.rows.map(x => sel.partono.includes(x.id) ? {...x, stato:"enrichment_richiesto"} : x)}));
     const avvio = await lanciaAgenteEmail(sel.partono, n);
     if (avvio.esito === "avviato") return;
+    if (avvio.esito === "rifiutato" || avvio.esito === "gia_in_coda") return;   // gia' detto col suo motivo
     pushLog("warn", avvio.esito === "gia_in_corso"
       ? `⬡ Cerca email: l'agente sta già cercando. Le ${n} persone sono in «In ricerca»: quando ha finito, premi «Riprendi la ricerca».`
       : `⬡ Cerca email: ${n} person${n===1?"a è":"e sono"} in «In ricerca» ma la ricerca NON è partita. Dopo aver sistemato l'agente, premi «Riprendi la ricerca».`);
@@ -11345,7 +11452,7 @@ function App() {
   // un dato a schermo) il pulsante c'e' sempre se ci sono persone in coda: se l'agente sta gia' lavorando risponde «già in corso». Parte con gli
   // id del PASSO, non con `{}`: la coda intera comprenderebbe anche i ⚠ messi in coda prima del timbro, che «Cerca email» non avrebbe mandato.
   const riprendiRicercaEmail = () =>
-    avviaRicercaEmailPersone(contattiRun.rows.filter(r => passoDi(r) === "ricerca").map(r => r.id));
+    avviaRicercaEmailPersone(righeCtLav.filter(r => passoDi(r) === "ricerca").map(r => r.id));
 
   // Il polling riporta anche la resa dei singoli fornitori. E' il dato che
   // prima non esisteva: si pagavano tre abbonamenti senza sapere quale
@@ -11353,7 +11460,7 @@ function App() {
   const emailPersonaPollRef = React.useRef(null);
   // I due giri di ricerca email vivono in un ref: allo smontaggio (22/12/2026, cambio utente) si fermano, o continuerebbero col login di un altro.
   useEffect(() => () => { clearInterval(emailPollRef.current); clearInterval(emailPersonaPollRef.current); }, []);
-  const avviaPollingEmailPersone = useCallback((base) => {
+  const avviaPollingEmailPersone = useCallback((base, richiesta = null) => {
     if (emailPersonaPollRef.current) clearInterval(emailPersonaPollRef.current);
     // v5.21 — se l'agente smette di rispondere, la sicura sull'auto-invio non
     // puo' restare alzata per sempre: bloccherebbe ogni invio futuro in
@@ -11370,14 +11477,18 @@ function App() {
       if (!avvisatoAccesso) { avvisatoAccesso = true; pushLog("warn", "⬡ accesso scaduto: rientra, la ricerca prosegue sull'agente"); }
       return true;
     };
+    // 23/12/2026: fine incerta = sicura giu' ma `dubbia` su: l'auto-invio non parte (vedi `autoCompletaLemlist`). Lo dice il messaggio di chi la chiama.
+    const nonSiSa = () => { ricercaEmailInCorsoRef.dubbia = true; };
+    let ultimoDavanti;
     emailPersonaPollRef.current = setInterval(async () => {
       try {
-        const r = await chiamaAgente(base, "/email-persona/stato");
+        const r = richiesta === null ? await chiamaAgente(base, "/email-persona/stato")
+          : await chiamaAgente(base, `/email-persona/stato?richiesta=${encodeURIComponent(richiesta)}`);
         if (!r.ok) {
           if (senzaAccesso(r.status)) return;
           if (++muto >= MUTO_MAX) {
             clearInterval(emailPersonaPollRef.current); emailPersonaPollRef.current = null;
-            ricercaEmailInCorsoRef.current = false;
+            ricercaEmailInCorsoRef.current = false; nonSiSa();
             chiudiAttivita("email");
             pushLog("warn", "⬡ L'agente non risponde da un minuto: smetto di seguire la ricerca. Controlla il log dell'agente e, se le email sono state trovate, invia i contatti a mano.");
           }
@@ -11389,7 +11500,15 @@ function App() {
         muto = 0; avvisatoAccesso = false;
         const sj = await r.json();
         const u = sj?.ultimo_run || {};
-        if (sj.in_corso) {
+        // La propria richiesta, o niente: se l'agente non la conosce piu' (riavviato) o risponde di un'altra, la fine non e' la nostra.
+        const persa = richiesta !== null && (!!sj?.richiesta_sconosciuta || String(sj?.richiesta) !== String(richiesta));
+        // Con una richiesta, `in_corso` = non finita (anche mentre aspetta): `in_coda` dice che nessuna sua fetta sta girando.
+        if (!persa && sj.in_coda) {
+          if (sj.davanti !== ultimoDavanti) { ultimoDavanti = sj.davanti; pushLog("info", `⏳ Ricerca email ${fraseCoda(sj.davanti)}`); }
+          segnaAttivita("email", `🔎 Ricerca email: ${fraseCoda(sj.davanti)}`);
+          return;
+        }
+        if (!persa && sj.in_corso) {
           pushLog("info", `⟳ Ricerca email: ${u.processati||0}/${u.totale||"?"} · ${u.trovate||0} trovate${u.nome_corrente?` · ${u.nome_corrente}`:""}`);
           segnaAttivita("email", `🔎 Ricerca email: ${u.processati||0}/${u.totale||"?"} · ${u.trovate||0} trovate${u.nome_corrente?` · ${u.nome_corrente}`:""}`);
           return;
@@ -11399,6 +11518,12 @@ function App() {
         // Da qui in poi il run e' concluso, comunque sia andato: la sicura si
         // abbassa su TUTTI e tre gli esiti, non solo su quello buono.
         ricercaEmailInCorsoRef.current = false;
+        if (persa) {
+          nonSiSa();
+          pushLog("warn", "⬡ L'agente non conosce più questa ricerca (riavviato?): smetto di seguirla e l'auto-invio non parte. Chi non è stato cercato resta in «In ricerca»: premi «Riprendi la ricerca».");
+          return;
+        }
+        if (u.errore_fatale || u.fase !== "completato") nonSiSa();
         if (u.errore_fatale) {
           pushLog("error", `✕ Ricerca email interrotta: ${u.errore_fatale}`);
           // 22/12/2026: quelle trovate prima dello stop sono gia' scritte. NON si rileggono i contatti da qui: la lettura decide anche l'auto-invio, e
@@ -11421,6 +11546,7 @@ function App() {
           if (u.non_trovate) scarti.push(`${u.non_trovate} senza esito`);
           if (u.saltati_dati_insufficienti) scarti.push(`${u.saltati_dati_insufficienti} saltati per dati insufficienti`);
           if (u.errori_scrittura) scarti.push(`${u.errori_scrittura} cercati ma non salvati`);
+          if (u.non_lavorate > 0) scarti.push(`${u.non_lavorate} chiesti ma non restituiti dalla lettura`);
           if (u.non_cercate > 0) scarti.push(`${u.non_cercate} non cercati (fornitori guasti: restano in coda)`);   // 402, 429, rete: nessuno li ha cercati davvero
           if (scarti.length) pushLog("warn", `⬡ ${scarti.join(" · ")}`);
 
@@ -11442,7 +11568,7 @@ function App() {
           // ricerca su centinaia di contatti il log e' lunghissimo e quello
           // che conta ci si perde dentro.
           refertoAutomatico("ricerca email conclusa");
-        }
+        } else pushLog("warn", `⬡ Ricerca email non completata (${u.fase || "esito ignoto"}): l'auto-invio non parte.`);
       } catch(e) {
         // L'agente puo' riavviarsi: si riprova al giro dopo. Ma se tace troppo
         // a lungo vale la stessa regola di sopra — meglio una sicura abbassata
@@ -11450,7 +11576,7 @@ function App() {
         if (senzaAccesso()) return;
         if (++muto >= MUTO_MAX) {
           clearInterval(emailPersonaPollRef.current); emailPersonaPollRef.current = null;
-          ricercaEmailInCorsoRef.current = false;
+          ricercaEmailInCorsoRef.current = false; nonSiSa();
           chiudiAttivita("email");
           pushLog("warn", "⬡ L'agente non risponde da un minuto: smetto di seguire la ricerca. Controlla il log dell'agente e, se le email sono state trovate, invia i contatti a mano.");
         }
@@ -11812,7 +11938,7 @@ function App() {
                 <path d="M3.5 27.5 Q7 25.2 11 24.2 Q16 23.2 20 23.8 Q23.5 24.2 27 26" stroke="#ff5540" strokeWidth="1.3" strokeLinecap="round" fill="none"/>
               </svg>
             </div>
-            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.6</span>
+            <span style={{fontSize:13,fontWeight:700,color:C.textHi,letterSpacing:"-0.01em"}}>Grizzly</span><span style={{fontSize:9,color:C.muted,marginLeft:4,fontFamily:"'JetBrains Mono',monospace"}}>v9.7</span>
             {/* Stessa grafica della pubblica: senza etichetta le due pagine si confondono. */}
             <span style={{fontSize:8,fontWeight:700,letterSpacing:"0.06em",color:C.orange,border:`1px solid ${C.orange}`,borderRadius:3,padding:"1px 5px",marginLeft:6,whiteSpace:"nowrap"}}>PROVA MULTIUTENTE</span>
           </div>
@@ -11959,16 +12085,16 @@ function App() {
           coda: {codaScraper: queueCounts.codaScraper, codaFacebook: queueCounts.codaFacebook, prontiMaiInviati: queueCounts.prontiMaiInviati, codaScraperIds: queueCounts.codaScraperIds},
           // la lista aziende e' l'archivio intero solo con la vista «Tutte» e a lettura finita; la regola «contatti nostri»
           // (nostriContattiRef) si carica dopo la lista: finche' e' vuota «pronta per Facebook» sarebbe sovrastimata.
-          aziende: {rows: importDati.rows, completa: importTutteRun && lottoFiltro === "tutti" && importDati.open && !importDati.loading,
+          aziende: {rows: righeAzLav, completa: importTutteRun && lottoFiltro === "tutti" && importDati.open && !importDati.loading,
                     // v8.5 (21/12): le due Riserve decidono col dato VIVO di HubSpot; finche' una candidata non e' stata letta (o la lettura e' scaduta, 10 minuti) il numero
                     // sarebbe parziale e sembrerebbe completo → «—». Si accende leggendo le candidate (clic sulla Riserva = filtro «Pronte per…»).
-                    contattiCaricati: nostriContattiLettiRef.current && daVerificareVivo([candidataScraper, candidataFacebook]) === 0, prontaScraper: ePronta, prontaFacebook: ePerFacebook},
+                    contattiCaricati: chiSonoLetto && nostriContattiLettiRef.current && daVerificareVivo([candidataScraper, candidataFacebook]) === 0, prontaScraper: ePronta, prontaFacebook: ePerFacebook},
           // 17/12 (v7.2): «da guardare» per la barra = il PASSO «guardare», cosi' il numero della barra e quello della casella in Persone
           // sono lo stesso (prima la barra escludeva solo gli inviati; ora anche i fermi: un ⚠ su uno scartato o su un invio fallito non chiede niente).
           // `completa` (v7.2, secondo giro): VERO solo se l'ULTIMA lettura andata a buon fine copre tutte le run per gli stati aperti, cioe' e' stata
           // fatta in ambito «aperto» o «tutte» (con «corrente» no). I ⚠ riguardano solo i non inviati, e quelli sono tutti nel lavoro aperto.
-          persone: {rows: contattiRun.rows, tutte: !contattiSoloAperti, caricando: contattiRun.loading, daGuardare: c => passoDi(c) === "guardare",
-                    completa: !!contattiRun.loaded && (contattiRun.ambito === "aperto" || contattiRun.ambito === "tutte")},
+          persone: {rows: righeCtLav, tutte: !contattiSoloAperti, caricando: contattiRun.loading, daGuardare: c => passoDi(c) === "guardare",
+                    completa: !!contattiRun.loaded && (contattiRun.ambito === "aperto" || contattiRun.ambito === "tutte") && chiSonoLetto},
           referto: giroRefertoRef.ultimoEsito,
           altro: {siti: queueCounts.siti, urlAmbigue: queueCounts.urlAmbigue,
                   profili: profiliCoda.loaded && !profiliCoda.errore ? profiliCoda.rows.length : null,
@@ -12382,7 +12508,7 @@ function App() {
                           <DiChi ambito={ambito} onScegli={scegliDiChi} idUtente={idUtente} righe={importDati.loading?null:importDati.rows}/>
                           {(()=>{
                             const filteredRows = applicaFiltriImport(importDati.rows);
-                            const allSel = filteredRows.length>0 && filteredRows.every(r=>importSelected.has(r.id));
+                            const allSel = filteredRows.length>0 && filteredRows.every(r=>importSelScelte.has(r.id));
                             return (
                               <button onClick={()=>{
                                 if(allSel) { setImportSelected(new Set()); }
@@ -12412,12 +12538,12 @@ function App() {
                                 style={{fontSize:9,fontWeight:700,color:"#fca5a5",background:"rgba(239,68,68,0.12)",border:"1px solid rgba(239,68,68,0.3)",borderRadius:3,padding:"1px 6px",cursor:"pointer"}}>⏹ Ferma</button>
                             </span>
                           )}
-                          <button onClick={cercaPersone}
+                          <button onClick={soloSulleMie(importSelScelte, importSelected, cercaPersone)}
                             title={"Per ogni azienda sceglie la strada con le regole vere: pagina LinkedIn aziendale → coda Scraper; niente pagina, niente email, ricerca automatica finita → coda Facebook.\nSalta chi è già in coda e dice perché ha saltato le altre. Con una selezione lavora su quelle, senza selezione su tutte le aziende in vista. Una sola conferma. Scrive in archivio, reversibile; non parte nessun invio."}
                             style={{...BTN.base,...BTN.blu,fontSize:10,padding:"2px 8px"}}>🔎 Cerca persone ({importSelected.size>0 ? importSelected.size+" selezionate"
-                              : (!nostriContattiLettiRef.current || !(importTutteRun && importDati.open && !importDati.loading)) ? "— pronte"
+                              : (!chiSonoLetto || !nostriContattiLettiRef.current || !(importTutteRun && importDati.open && !importDati.loading)) ? "— pronte"
                               : daVerificareVivo([candidataScraper, candidataFacebook]) ? "— pronte (HubSpot da leggere)"
-                              : importDati.rows.filter(r => ePronta(r) || (ePerFacebook(r) && !r.facebook_coda_il)).length+" pronte"})</button>
+                              : righeAzLav.filter(r => ePronta(r) || (ePerFacebook(r) && !r.facebook_coda_il)).length+" pronte"})</button>
                           <span ref={sistemaRef} style={{position:"relative",display:"inline-flex"}}>
                             <button onClick={()=>setSistemaAperto(a=>!a)} aria-haspopup="menu" aria-expanded={sistemaAperto}
                               title="Azioni di servizio sulle aziende selezionate: classificazione, icebreaker, ricerca email sul sito, timbri, HubSpot, Phantom, e i due «Forza» che saltano le regole."
@@ -12461,9 +12587,9 @@ function App() {
                                   {voce("phantom",{label:"🔄 Phantom ("+sel+")", col:"#86efac", onClick:rilanciPhantomSelezionate,
                                     tip:"Rilancia Phantom (ricerca della pagina LinkedIn) sulle aziende selezionate."})}
                                   {titolo("Forza — saltano le regole di «Cerca persone»")}
-                                  {voce("forzascraper",{label:"⧉ Forza in coda Scraper ("+sel+")", col:"#fdba74", onClick:mettiInCodaScraper,
+                                  {voce("forzascraper",{label:"⧉ Forza in coda Scraper ("+sel+")", col:"#fdba74", onClick:soloSulleMie(importSelScelte, importSelected, mettiInCodaScraper, true),
                                     tip:"SALTA LE REGOLE. Mette nella coda dello Scraper tutte le selezionate che hanno una pagina LinkedIn aziendale valida, anche se «Cerca persone» non le darebbe per pronte (per esempio con gente su HubSpot). Aprendolo e premendo Avvia lavorerà esattamente queste, invece di prendersi da solo un blocco da 200."})}
-                                  {voce("forzafacebook",{label:"📘 Forza in coda Facebook ("+righeSel.filter(ePerFacebook).length+")", col:BTN.blu.color, onClick:mettiInCodaFacebook,
+                                  {voce("forzafacebook",{label:"📘 Forza in coda Facebook ("+righeSel.filter(ePerFacebook).length+")", col:BTN.blu.color, onClick:soloSulleMie(importSelScelte, importSelected, mettiInCodaFacebook, true),
                                     tip:"NON SMISTA. Mette nella coda Facebook dell'estensione le selezionate che passano la regola «pronte per Facebook», anche se sono già in coda (la data si rimette a oggi) o se avrebbero la strada dello Scraper. Nel tab 📘 Facebook premi «Carica coda». Scrive in archivio, reversibile."})}
                                 </div>
                               );
@@ -12888,7 +13014,7 @@ function App() {
                                     return (
                                       <tr key={row.id}
                                         onMouseDown={nienteSelezioneTesto}
-                                        onClick={(e)=>selezionaRiga(e, row.id, ordineVisibile, ancoraAziende, setImportSelected)} style={{borderBottom:`1px solid rgba(59,130,246,0.07)`,background:importSelected.has(row.id)?"rgba(59,130,246,0.15)":i%2===0?"transparent":"rgba(59,130,246,0.03)",cursor:"pointer"}}>
+                                        onClick={(e)=>selezionaRiga(e, row.id, ordineVisibile, ancoraAziende, setImportSelected)} style={{borderBottom:`1px solid rgba(59,130,246,0.07)`,background:importSelScelte.has(row.id)?"rgba(59,130,246,0.15)":i%2===0?"transparent":"rgba(59,130,246,0.03)",cursor:"pointer"}}>
                                         <td style={{padding:"5px 14px",color:C.text,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.nome}
                                           {ambito==="tutte"&&<span title="Di chi è" style={{marginLeft:6,fontSize:9,fontWeight:400,color:C.muted}}>{nomeDiChi(row.assegnata_a, righeUtenti)}</span>}</td>
                                         {/* Sito modificabile: correggere un indirizzo sbagliato qui
@@ -13091,7 +13217,7 @@ function App() {
                           <button onClick={fetchContattiRun} style={{...BTN.base,...BTN.grigio}}>↻ Aggiorna</button>
                           {(()=>{
                             const filteredCt = applicaFiltriContatti(contattiRun.rows);
-                            const allSel = filteredCt.length>0 && filteredCt.every(r=>contattiSelected.has(r.id));
+                            const allSel = filteredCt.length>0 && filteredCt.every(r=>contattiSelScelte.has(r.id));
                             return (
                               <button onClick={()=>{
                                 if(allSel) setContattiSelected(new Set());
@@ -13125,16 +13251,16 @@ function App() {
                           clic sulla casella accesa la spegne. Ogni passo porta sotto di se' il pulsante del passo, dello stesso colore che ha sempre avuto
                           (BTN: verde = parte qualcosa fuori e si paga). */}
                       {(()=>{
-                        const caricati = !!contattiRun.loaded && !contattiRun.loading;
+                        const caricati = !!contattiRun.loaded && !contattiRun.loading && chiSonoLetto;
                         const conti = {guardare:0, cercare:0, ricerca:0, pronti:0, azienda:0, inviati:0, fermi:0};
-                        if (caricati) contattiRun.rows.forEach(r => { conti[passoDi(r)]++; });
+                        if (caricati) righeCtLav.forEach(r => { conti[passoDi(r)]++; });
                         // Ambito «aperto»: le righe inviate NON sono in memoria, il numero degli Inviati viene da un conteggio (`contattiRun.inviati`).
                         const soloAperto = caricati && contattiRun.ambito === "aperto";
-                        if (soloAperto) conti.inviati = contattiRun.inviati;
+                        if (soloAperto) conti.inviati = soloDi === undefined ? contattiRun.inviati : null;   // il conteggio in archivio e' di tutti: per le sole mie «—»
                         // Gli INVII FALLITI dentro «Fermi», separati e in rosso: uno stato terminale che si perde fra migliaia di scartati e' uno stato cieco
                         // (v5.48: 8 contatti fermi per giorni e nessuna vista li mostrava). Il numero si vede sempre, zero compreso.
-                        const falliti = caricati ? contattiRun.rows.filter(r => r.stato === "invio_errore").length : null;
-                        const sel = selezioneCercaEmail(contattiRun.rows, contattiSelected, passoDi);
+                        const falliti = caricati ? righeCtLav.filter(r => r.stato === "invio_errore").length : null;
+                        const sel = selezioneCercaEmail(contattiSelected.size ? contattiRun.rows : righeCtLav, contattiSelected, passoDi);
                         const nCerca = sel.partono.length;
                         const saltatiGuardare = sel.conSelezione && sel.saltati.guardare ? frasiSaltati({guardare: sel.saltati.guardare})[0] : null;
                         const casella = (x) => {
@@ -13152,7 +13278,8 @@ function App() {
                                 }
                                 setPassoFiltro(f => f===x.k ? null : x.k);
                               }}
-                              title={n===null ? "Non ho ancora letto le persone (o la lettura e' fallita): premi ↻ Aggiorna."
+                              title={n===null ? (caricati && x.k === "inviati" ? "Il conteggio degli inviati è di tutti: clic per leggere le righe e contare i tuoi."
+                                                                                  : "Non ho ancora letto le persone (o la lettura e' fallita): premi ↻ Aggiorna.")
                                               : (x.k === "inviati" && soloAperto ? "Inviati: " + n + " (conteggio). Clic: legge le righe inviate (circa 2,6 MB) e le mostra."
                                                                                   : `${x.nome}: ${n}. Clic: mostra solo questo passo nella tabella; un secondo clic lo spegne.`)}
                               style={{display:"flex",flexDirection:"column",alignItems:"flex-start",width:"100%",padding:"6px 10px",borderRadius:8,textAlign:"left",cursor:"pointer",
@@ -13172,7 +13299,7 @@ function App() {
                         const sotto = (k) => {
                           if (k === "cercare") return (
                             <>
-                              <button onClick={cercaEmailAUnTempo} disabled={!nCerca}
+                              <button onClick={soloSulleMie(contattiSelScelte, contattiSelected, cercaEmailAUnTempo)} disabled={!nCerca}
                                 title={nCerca
                                   ? "Scrive la coda e avvia la ricerca sull'agente: Dropcontact, poi Lemlist, poi Apollo. Consuma crediti, e a ricerca finita l'auto-invio manda le persone a HubSpot + Lemlist: parte posta a nome tuo. Con una selezione cerca solo i selezionati di questo passo; i ⚠ restano sempre fuori."
                                   : (sel.conSelezione ? "Nessuno dei selezionati è in «Da cercare email»." : "Nessuno da cercare: il passo è vuoto.")}
@@ -13193,7 +13320,7 @@ function App() {
                             /* Invio manuale a HubSpot + Lemlist. L'auto-invio copre il caso normale, ma senza un comando esplicito i contatti di un
                                secondo giro restavano bloccati senza via d'uscita. Senza selezione manda tutti i pronti (senza ⚠, con conferma);
                                chi e' gia' "inviato" resta fuori. */
-                            <button onClick={avviaLemlist} title="Invia a HubSpot e Lemlist i contatti selezionati. Senza selezione: tutti i pronti dell'archivio, esclusi i ⚠ e quelli non letti in tabella, dopo conferma." style={{...BTN.base,...BTN.verde}}>⇪ Contatti a HubSpot + Lemlist{contattiSelected.size>0?` (${contattiSelected.size})`:""}</button>
+                            <button onClick={soloSulleMie(contattiSelScelte, contattiSelected, () => avviaLemlist(null, {soloDi}), contattiSelected.size > 0)} title="Invia a HubSpot e Lemlist i contatti selezionati. Senza selezione: tutti i pronti dell'archivio, esclusi i ⚠ e quelli non letti in tabella, dopo conferma." style={{...BTN.base,...BTN.verde}}>⇪ Contatti a HubSpot + Lemlist{contattiSelected.size>0?` (${contattiSelected.size})`:""}</button>
                           );
                           return null;
                         };
@@ -13249,7 +13376,7 @@ function App() {
                           return confrontaCelle(val(a,contattiSort.key), val(b,contattiSort.key), contattiSort.key==="fatturato", contattiSort.dir);
                         });
                         const allIds = sorted.map(r=>r.id);
-                        const allSel = allIds.length>0 && allIds.every(id=>contattiSelected.has(id));
+                        const allSel = allIds.length>0 && allIds.every(id=>contattiSelScelte.has(id));
                         const SortTh = ({label,k})=>{
                           const active = contattiSort.key===k;
                           const arrow = active ? (contattiSort.dir==="asc"?" ↑":" ↓") : " ↕";
@@ -13262,7 +13389,7 @@ function App() {
                         };
                         return (
                           <div style={{overflowY:"auto",flex:1,minHeight:0,borderRadius:5,border:`1px solid rgba(59,130,246,0.2)`}}>
-                            {contattiSelected.size>0&&(()=>{
+                            {contattiSelScelte.size>0&&(()=>{
                               const tuttiInCoda = [...contattiSelected].every(id=>contattiRun.rows.find(r=>r.id===id)?.stato==="enrichment_richiesto");
                               return (
                                 <div style={{padding:"4px 10px",borderBottom:`1px solid ${tuttiInCoda?"rgba(192,132,252,0.3)":"rgba(16,185,129,0.2)"}`,fontSize:10,
@@ -13271,6 +13398,7 @@ function App() {
                                   {tuttiInCoda
                                     ? `${contattiSelected.size} selezionati, già in coda email`
                                     : `${contattiSelected.size} selezionati`}
+                                  {contattiSelScelte.size > contattiSelected.size && ` · ${fraseAltrui(contattiSelScelte.size - contattiSelected.size, "selezionate")}`}
                                 </div>
                               );
                             })()}
@@ -13306,7 +13434,7 @@ function App() {
                                   : sorted.length===0
                                     ? <tr><td colSpan={8} style={{padding:"14px 10px",textAlign:"center",color:C.muted}}>{contattiRun.rows.length ? "Nessun contatto in questo passo" : "Nessun contatto — clicca ↻ per caricare"}</td></tr>
                                     : sorted.map((ct,i,tutte)=>{
-                                        const sel = contattiSelected.has(ct.id);
+                                        const sel = contattiSelScelte.has(ct.id);
                                         const ordineVisibile = tutte.map(r=>r.id);
                                         const sc = STATO_COL[ct.stato]||C.muted;
                                         return (
